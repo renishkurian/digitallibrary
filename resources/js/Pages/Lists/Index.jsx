@@ -1,104 +1,38 @@
+import { useState } from 'react';
 import { Head, Link, useForm } from '@inertiajs/react';
-import { ListPlus, Layers } from 'lucide-react';
-import ComicLayout from '@/Layouts/ComicLayout';
+import { ListChecks, Plus } from 'lucide-react';
+import Cover from '@/Components/Cover';
+import { Empty, PageTitle, Sheet, TextField } from '@/Components/ui';
+import { plural } from '@/lib/util';
 
-export default function ListsIndex({ auth, playlists }) {
-    const { data, setData, post, processing, errors, reset } = useForm({
-        name: '',
-    });
-
-    const submit = (e) => {
-        e.preventDefault();
-        post(route('lists.store'), {
-            preserveScroll: true,
-            onSuccess: () => reset('name'),
-        });
-    };
+export default function Index({ playlists }) {
+    const [open, setOpen] = useState(false);
+    const form = useForm({ name: '' });
 
     return (
-        <ComicLayout auth={auth}>
-            <Head title="Read lists" />
+        <>
+            <Head title="Your lists" />
+            <PageTitle title="Your lists" sub="Only you can see these."><button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Plus size={18} />New list</button></PageTitle>
+            {playlists.length ? (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4">
+                    {playlists.map((l) => (
+                        <Link key={l.id} href={route('lists.show', l.id)} className="panel min-w-0 p-3 hover:border-muted">
+                            <div className="grid aspect-square grid-cols-2 grid-rows-2 gap-1 overflow-hidden rounded-md">
+                                {[0, 1, 2, 3].map((i) => <div key={i} className="min-h-0 bg-sunk">{l.covers[i] && <Cover comic={{ thumbnail: l.covers[i], title: l.name }} />}</div>)}
+                            </div>
+                            <h2 className="mt-3 line-clamp-2 text-lg font-bold leading-tight">{l.name}</h2>
+                            <p className="text-muted">{plural(l.count, 'comic')}</p>
+                        </Link>
+                    ))}
+                </div>
+            ) : <Empty icon={ListChecks} title="No lists yet">Make one here, or use the menu on any comic to save it for later.</Empty>}
 
-            <div className="relative mx-auto max-w-3xl min-w-0 px-4 py-8 sm:px-6">
-                <header className="mb-10">
-                    <div className="flex items-center gap-3 text-[10px] font-semibold uppercase tracking-[0.22em] text-[var(--accent)]">
-                        <Layers className="h-4 w-4" strokeWidth={2} aria-hidden />
-                        Discovery
-                    </div>
-                    <h1
-                        className="mt-2 text-[clamp(1.75rem,4vw,2.25rem)] font-semibold tracking-tight text-[var(--text)]"
-                        style={{ fontFamily: 'var(--font-display)' }}
-                    >
-                        Read next <span className="text-[var(--accent)]">lists</span>
-                    </h1>
-                    <p className="mt-2 max-w-lg text-[15px] leading-relaxed text-[var(--text-muted)]">
-                        Ordered queues for what to open next—separate from shelves. Use them for story arcs,
-                        borrowed recommendations, or a private queue.
-                    </p>
-                </header>
-
-                <form
-                    onSubmit={submit}
-                    className="mb-10 rounded-2xl border border-[var(--border)] bg-[var(--card)]/80 p-5 backdrop-blur-sm"
-                >
-                    <label htmlFor="list-name" className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">
-                        New list
-                    </label>
-                    <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-end">
-                        <input
-                            id="list-name"
-                            type="text"
-                            value={data.name}
-                            onChange={(e) => setData('name', e.target.value)}
-                            placeholder="e.g. Finish this weekend"
-                            className="min-h-11 w-full flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg2)] px-4 py-2.5 text-[15px] text-[var(--text)] placeholder:text-[var(--text-dim)] focus:border-[var(--accent)]/50 focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
-                            autoComplete="off"
-                        />
-                        <button
-                            type="submit"
-                            disabled={processing || !data.name.trim()}
-                            className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-6 text-[12px] font-semibold uppercase tracking-wider text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
-                        >
-                            <ListPlus className="h-4 w-4" strokeWidth={2} aria-hidden />
-                            Create
-                        </button>
-                    </div>
-                    {errors.name && (
-                        <p className="mt-2 text-[13px] text-red-400" role="alert">
-                            {errors.name}
-                        </p>
-                    )}
+            <Sheet open={open} onClose={() => setOpen(false)} title="New list">
+                <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); form.post(route('lists.store')); }}>
+                    <TextField label="Name" maxLength={120} required autoFocus value={form.data.name} onChange={(e) => form.setData('name', e.target.value)} error={form.errors.name} />
+                    <button className="btn btn-primary w-full" disabled={form.processing}>Create list</button>
                 </form>
-
-                {playlists.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-[var(--border)] bg-white/[0.02] px-8 py-16 text-center">
-                        <p className="text-[15px] text-[var(--text-muted)]">No lists yet. Create one above to start a read-next queue.</p>
-                    </div>
-                ) : (
-                    <ul className="flex flex-col gap-2" role="list">
-                        {playlists.map((p) => (
-                            <li key={p.id}>
-                                <Link
-                                    href={route('lists.show', p.id)}
-                                    className="group flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/60 px-5 py-4 transition hover:border-[var(--accent)]/35 hover:bg-white/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
-                                >
-                                    <div className="min-w-0 text-left">
-                                        <span className="block truncate font-semibold text-[var(--text)] group-hover:text-[var(--accent-hover)]">
-                                            {p.name}
-                                        </span>
-                                        <span className="text-[12px] text-[var(--text-dim)] tabular-nums">
-                                            {p.comics_count} {p.comics_count === 1 ? 'title' : 'titles'}
-                                        </span>
-                                    </div>
-                                    <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-dim)] group-hover:text-[var(--text)]">
-                                        Open →
-                                    </span>
-                                </Link>
-                            </li>
-                        ))}
-                    </ul>
-                )}
-            </div>
-        </ComicLayout>
+            </Sheet>
+        </>
     );
 }

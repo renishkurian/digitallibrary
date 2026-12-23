@@ -3,21 +3,26 @@
 namespace App\Jobs;
 
 use App\Models\Comic;
+use App\Services\ComicAiProcessor;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
-use Symfony\Component\Process\Process;
 
+/**
+ * Runs inside the queue worker, so the number of workers limits how many comics are
+ * processed at once: queueing the whole library cannot start thousands of processes.
+ */
 class ProcessComicAIJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public $timeout = 30;
+    // Local models can take minutes. Must stay below the connection's retry_after.
+    public $timeout = 600;
 
-    public $tries = 3;
+    public $tries = 2;
 
     public $comic;
     public $userId;
@@ -28,37 +33,10 @@ class ProcessComicAIJob implements ShouldQueue
         $this->userId = $userId;
     }
 
-    /**
-     * Spawn a detached process so Ollama can run as long as needed
-     * without being killed by the queue worker timeout.
-     */
-    public function handle(): void
+    public function handle(ComicAiProcessor $processor): void
     {
-        $comicId = $this->comic->id;
-        $userFlag = $this->userId ? ' --user=' . (int) $this->userId : '';
-        $logFile = storage_path('logs/ai-process.log');
-
-        $command = sprintf(
-            'nohup %s %s comics:process-ai %d%s >> %s 2>&1 &',
-            escapeshellarg(PHP_BINARY),
-            escapeshellarg(base_path('artisan')),
-            $comicId,
-            $userFlag,
-            escapeshellarg($logFile)
-        );
-
-        Log::info("ProcessComicAIJob: spawning background AI processor for comic {$comicId}");
-
-        $process = Process::fromShellCommandline($command, base_path());
-        $process->run();
-
-        if (!$process->isSuccessful()) {
-            throw new \RuntimeException(
-                'Failed to spawn background AI processor: ' . trim($process->getErrorOutput())
-            );
-        }
-
-        Log::info("ProcessComicAIJob: background AI processor started for comic {$comicId} (LLM runs in separate process, no queue timeout)");
+        // Failures are logged by the processor; retrying a bad PDF would not help.
+        $processor->process($this->comic, $this->userId);
     }
 
     public function failed(?\Throwable $exception): void

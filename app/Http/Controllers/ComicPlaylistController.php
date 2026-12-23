@@ -13,15 +13,15 @@ class ComicPlaylistController extends Controller
     {
         $playlists = ComicPlaylist::query()
             ->where('user_id', $request->user()->id)
-            ->withCount('comics')
             ->orderBy('sort_order')
             ->orderBy('name')
             ->get()
+            ->load(['comics' => fn ($q) => $q->visible($request->user())->select('comics.id', 'comics.thumbnail')])
             ->map(fn (ComicPlaylist $p) => [
                 'id' => $p->id,
                 'name' => $p->name,
-                'comics_count' => $p->comics_count,
-                'updated_at' => $p->updated_at?->toIso8601String(),
+                'count' => $p->comics->count(),
+                'covers' => $p->comics->pluck('thumbnail')->filter()->take(4)->values(),
             ]);
 
         return Inertia::render('Lists/Index', [
@@ -37,11 +37,21 @@ class ComicPlaylistController extends Controller
 
         $max = (int) ComicPlaylist::where('user_id', $request->user()->id)->max('sort_order');
 
+        if ($existing = ComicPlaylist::where('user_id', $request->user()->id)->where('name', $data['name'])->first()) {
+            return $request->wantsJson()
+                ? response()->json(['id' => $existing->id, 'name' => $existing->name])
+                : redirect()->route('lists.show', $existing);
+        }
+
         $playlist = ComicPlaylist::create([
             'user_id' => $request->user()->id,
             'name' => $data['name'],
             'sort_order' => $max + 1,
         ]);
+
+        if ($request->wantsJson()) {
+            return response()->json(['id' => $playlist->id, 'name' => $playlist->name], 201);
+        }
 
         return redirect()
             ->route('lists.show', $playlist)
@@ -52,24 +62,10 @@ class ComicPlaylistController extends Controller
     {
         $this->authorizeList($request, $list);
 
-        $list->load(['comics' => function ($q) {
-            $q->orderBy('comic_playlist_comic.position');
-        }]);
-
-        $comics = $list->comics->map(fn (Comic $c) => [
-            'id' => $c->hash_id,
-            'title' => $c->title,
-            'thumbnail' => $c->thumbnail,
-            'pages_count' => $c->pages_count,
-            'series' => $c->series,
-        ]);
-
         return Inertia::render('Lists/Show', [
-            'playlist' => [
-                'id' => $list->id,
-                'name' => $list->name,
-            ],
-            'comics' => $comics,
+            'list' => ['id' => $list->id, 'name' => $list->name],
+            'comics' => $list->comics()->visible($request->user())->withCard($request->user())
+                ->get()->map->toCard(),
         ]);
     }
 
@@ -102,21 +98,14 @@ class ComicPlaylistController extends Controller
             'comic_id' => 'required|string',
         ]);
 
-        $comic = is_numeric($data['comic_id'])
-            ? Comic::findOrFail((int) $data['comic_id'])
-            : Comic::findByHashId($data['comic_id']);
+        $comic = Comic::findByPublicId($data['comic_id']);
+        abort_unless($comic && $comic->isVisibleTo($request->user()), 404);
 
-        if (!$comic) {
-            abort(404);
-        }
+        $list->addComic($comic);
 
-        $max = (int) $list->comics()->max('comic_playlist_comic.position');
-
-        $list->comics()->syncWithoutDetaching([
-            $comic->id => ['position' => $max !== null ? $max + 1 : 0],
-        ]);
-
-        return back()->with('success', 'Added to list.');
+        return $request->wantsJson()
+            ? response()->json(['has' => true])
+            : back()->with('success', 'Added to ' . $list->name . '.');
     }
 
     public function detach(Request $request, ComicPlaylist $list, Comic $comic)
@@ -124,7 +113,9 @@ class ComicPlaylistController extends Controller
         $this->authorizeList($request, $list);
         $list->comics()->detach($comic->id);
 
-        return back()->with('success', 'Removed from list.');
+        return $request->wantsJson()
+            ? response()->json(['has' => false])
+            : back()->with('success', 'Removed from ' . $list->name . '.');
     }
 
     public function reorder(Request $request, ComicPlaylist $list)
@@ -136,16 +127,15 @@ class ComicPlaylistController extends Controller
             'order.*' => 'required|string',
         ]);
 
-        foreach ($data['order'] as $position => $hashOrId) {
-            $comic = is_numeric($hashOrId)
-                ? Comic::find($hashOrId)
-                : Comic::findByHashId($hashOrId);
-            if ($comic && $list->comics()->where('comics.id', $comic->id)->exists()) {
-                $list->comics()->updateExistingPivot($comic->id, ['position' => $position]);
+        $onList = $list->comics()->pluck('comics.id')->flip();
+        foreach (array_values($data['order']) as $position => $key) {
+            $id = Comic::publicIdToKey($key);
+            if ($id && isset($onList[$id])) {
+                $list->comics()->updateExistingPivot($id, ['position' => $position]);
             }
         }
 
-        return back()->with('success', 'Order saved.');
+        return back();
     }
 
     private function authorizeList(Request $request, ComicPlaylist $list): void

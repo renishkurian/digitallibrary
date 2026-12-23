@@ -70,7 +70,13 @@ class SyncComics extends Command
                 'visual_hash',
                 'pages_count',
                 'file_size',
-                'published_date'
+                'published_date',
+                'title',
+                'author',
+                'series',
+                'series_index',
+                'missing_at',
+                'deleted_at',
             ])
             ->keyBy('path');
 
@@ -91,6 +97,13 @@ class SyncComics extends Command
             ->filter(fn($f) => strtolower($f->getExtension()) === 'pdf');
 
         $this->info("Found {$files->count()} PDF files.");
+
+        // An unmounted or unreadable drive looks like an empty folder. Treating that as
+        // "every comic was deleted" would trash the whole library.
+        if ($files->isEmpty() && $existingComics->contains(fn($c) => !$c->trashed())) {
+            $this->error("No PDFs found in $baseDir but the library is not empty. Is the drive mounted? Nothing was changed.");
+            return 1;
+        }
 
         $counts = ['total' => 0, 'new' => 0, 'updated' => 0, 'skipped' => 0, 'removed' => 0];
         $processedPaths = [];
@@ -170,10 +183,19 @@ class SyncComics extends Command
                     $isNew = true;
                 }
             } else {
-                // -- Restore soft-deleted comic if file reappeared ---------
                 if ($comic->trashed()) {
+                    // Trashed by an admin: the file is still on disk, but leave it in Trash.
+                    if (!$comic->missing_at) {
+                        $processedPaths[$relativePath] = true;
+                        $counts['total']++;
+                        $counts['skipped']++;
+                        $bar->advance();
+                        continue;
+                    }
+
+                    // Trashed by a previous sync because the file vanished: it is back.
+                    $comic->missing_at = null;
                     if (!$dryRun) $comic->restore();
-                    $isNew = true;
                 }
 
                 // -- Backfill visual_hash lazily ---------------------------
@@ -192,10 +214,11 @@ class SyncComics extends Command
             }
 
             // -- Fill scalar fields ----------------------------------------
-            $comic->fill([
-                'title'    => $title,
-                'filename' => $filename,
-            ]);
+            $comic->filename = $filename;
+            // Only name new comics: an edited title must survive the next sync.
+            if (!$comic->exists || !$comic->title) {
+                $comic->title = $title;
+            }
 
             $comic->file_size = filesize($absolutePath);
 
@@ -275,6 +298,8 @@ class SyncComics extends Command
 
         if (!$dryRun) {
             foreach ($orphans as $orphan) {
+                $orphan->missing_at = now();
+                $orphan->save();
                 $orphan->delete();
             }
         }
@@ -283,7 +308,7 @@ class SyncComics extends Command
         $duration = round(microtime(true) - $startTime, 2);
 
         $this->info(sprintf(
-            "Completed in %ss - Total: %d | New: %d | Updated: %d | Dupes skipped: %d | Removed: %d",
+            "Completed in %ss - Total: %d | New: %d | Updated: %d | Skipped: %d | Removed: %d",
             $duration,
             $counts['total'],
             $counts['new'],

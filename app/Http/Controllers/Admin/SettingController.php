@@ -16,8 +16,10 @@ class SettingController extends Controller
             'ai_enabled' => Setting::get('ai_enabled', '0'),
             'ai_provider' => Setting::get('ai_provider', 'openai'),
             'ai_base_url' => Setting::get('ai_base_url', ''),
-            'ai_api_key' => Setting::get('ai_api_key', ''),
+            // Never send the stored key to the browser, only whether one exists.
+            'ai_api_key' => Setting::get('ai_api_key', '') ? '********' : '',
             'ai_model' => Setting::get('ai_model', 'gpt-4o'),
+            'registration_open' => Setting::get('registration_open', '1'),
         ];
 
         return Inertia::render('Admin/Settings/Index', [
@@ -33,13 +35,19 @@ class SettingController extends Controller
             'ai_base_url' => 'nullable|url',
             'ai_api_key' => 'nullable|string',
             'ai_model' => 'nullable|string',
+            'registration_open' => 'nullable|in:0,1',
         ]);
+
+        if ($request->filled('registration_open')) {
+            Setting::set('registration_open', $request->registration_open);
+        }
 
         Setting::set('ai_enabled', $request->ai_enabled);
         Setting::set('ai_provider', $request->ai_provider);
         Setting::set('ai_base_url', $request->ai_base_url ?? '');
 
-        if ($request->has('ai_api_key') && $request->ai_api_key !== '********') {
+        // A blank or masked field means "keep the current key".
+        if ($request->filled('ai_api_key') && $request->ai_api_key !== '********') {
             Setting::set('ai_api_key', $request->ai_api_key);
         }
 

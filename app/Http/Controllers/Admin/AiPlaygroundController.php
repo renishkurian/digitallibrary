@@ -143,7 +143,7 @@ class AiPlaygroundController extends Controller
                     // Execute Local Tools
                     if ($functionName === 'get_top_comics') {
                         $limit = min($args['limit'] ?? 5, 10);
-                        $comics = Comic::orderBy('readers_count', 'desc')->take($limit)->get(['id', 'title', 'readers_count']);
+                        $comics = Comic::withCount('readers')->orderByDesc('readers_count')->take($limit)->get(['id', 'title', 'readers_count']);
                         $result = json_encode($comics);
                     } elseif ($functionName === 'search_comics') {
                         $comics = Comic::where('title', 'like', '%' . $args['title'] . '%')->take(5)->get(['id', 'title', 'ai_summary']);

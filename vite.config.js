@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
     return {
         plugins: [
             laravel({
-                input: ['resources/js/app.jsx', 'resources/js/guest.js'],
+                input: ['resources/js/app.jsx'],
                 refresh: true,
             }),
             react(),

@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Comic;
 use App\Models\User;
+use App\Services\ReadingStatsService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
@@ -21,7 +23,8 @@ class UserController extends Controller
                 'name'        => $user->name,
                 'email'       => $user->email,
                 'roles'       => $user->getRoleNames(),
-                'is_admin'    => $user->hasRole('admin'),
+                'is_admin'    => $user->isAdmin(),
+                'last_login_at' => $user->last_login_at?->diffForHumans(),
                 'read_comics_count' => $user->read_comics_count,
                 'created_at'  => $user->created_at?->format('M d, Y'),
             ]);
@@ -42,7 +45,7 @@ class UserController extends Controller
 
         $data = $request->only('name', 'email');
         if ($request->filled('password')) {
-            $data['password'] = \Illuminate\Support\Facades\Hash::make($request->password);
+            $data['password'] = $request->password; // hashed by the model cast
         }
 
         $user->update($data);
@@ -55,6 +58,11 @@ class UserController extends Controller
         $request->validate([
             'role' => 'required|string|exists:roles,name',
         ]);
+
+        // Never lock the library: you cannot demote yourself.
+        if ($user->is($request->user()) && $request->role !== 'admin') {
+            return back()->with('error', 'You cannot remove your own admin role.');
+        }
 
         // Sync: remove all roles and assign only the selected one
         $user->syncRoles([$request->role]);
@@ -78,46 +86,41 @@ class UserController extends Controller
         return back()->with('success', 'User deleted.');
     }
 
-    public function readingStats()
+    public function readingStats(Request $request, ReadingStatsService $stats)
     {
-        /** @var \App\Models\User $user */
-        $user = Auth::user();
+        $user = $request->user();
 
-        // Total time per comic
-        $comicStats = $user->readComics()
-            ->withPivot('total_seconds_spent', 'last_read_page', 'updated_at')
-            ->orderByDesc('comic_user.updated_at')
-            ->get()
-            ->map(fn($c) => [
-                'id' => $c->id,
-                'title' => $c->title,
-                'thumbnail' => $c->thumbnail,
-                'total_seconds' => (int) $c->pivot->total_seconds_spent,
-                'last_page' => $c->pivot->last_read_page,
-                'last_read' => $c->pivot->updated_at?->diffForHumans(),
-            ]);
+        $read = $user->readComics()->with('shelves:id,name')
+            ->orderByDesc('comic_user.updated_at')->get();
 
-        // Daily logs (last 30 days)
-        $dailyLogs = \App\Models\ReadingLog::with('comic')
-            ->where('user_id', $user->id)
-            ->where('date', '>=', now()->subDays(30)->toDateString())
-            ->orderByDesc('date')
-            ->get()
-            ->groupBy(fn($log) => $log->date->toDateString())
-            ->map(fn($group, $date) => [
-                'date' => \Carbon\Carbon::parse($date)->format('M d, Y'),
-                'total_seconds' => $group->sum('seconds_spent'),
-                'comics' => $group->map(fn($log) => [
-                    'id' => $log->comic_id,
-                    'title' => $log->comic?->title ?? 'Deleted Comic',
-                    'seconds' => $log->seconds_spent,
-                ]),
-            ])
-            ->values();
+        $finished = $read->filter(fn($c) => Comic::progressFor($c->pivot, $c->pages_count)['finished']);
 
         return Inertia::render('Users/ReadingStats', [
-            'comicStats' => $comicStats,
-            'dailyLogs' => $dailyLogs,
+            'days' => $stats->dailySeconds($user, 84),
+            'streak' => $stats->streak($user),
+            'goal' => $user->daily_goal_minutes ?? 15,
+            'totals' => [
+                'seconds' => (int) $read->sum('pivot.total_seconds_spent'),
+                'opened' => $read->count(),
+                'finished' => $finished->count(),
+                'pages' => (int) $read->sum(fn($c) => $c->pivot->last_read_page),
+            ],
+            'shelves' => $read->groupBy(fn($c) => $c->shelves->first()?->label() ?? 'Unfiled')
+                ->map(fn($group, $name) => [
+                    'name' => $name,
+                    'seconds' => (int) $group->sum('pivot.total_seconds_spent'),
+                    'count' => $group->count(),
+                ])->sortByDesc('seconds')->take(6)->values(),
+            'history' => $read->take(30)->map(fn($c) => [
+                'id' => $c->hash_id,
+                'title' => $c->title,
+                'date' => $c->published_date?->format('Y-m-d'),
+                'shelf' => $c->shelves->first()?->label(),
+                'thumbnail' => $c->thumbnail,
+                'seconds' => (int) $c->pivot->total_seconds_spent,
+                'progress' => Comic::progressFor($c->pivot, $c->pages_count),
+                'when' => $c->pivot->updated_at?->diffForHumans(),
+            ])->values(),
         ]);
     }
 }

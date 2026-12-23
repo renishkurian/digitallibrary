@@ -1,0 +1,361 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Comic;
+use App\Models\ComicPlaylist;
+use App\Models\ReadingLog;
+use App\Models\Setting;
+use App\Models\Shelf;
+use App\Models\User;
+use App\Services\ShelfCatalog;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Inertia\Testing\AssertableInertia as Assert;
+use Spatie\Permission\Models\Role;
+use Tests\TestCase;
+
+class LibraryTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private string $dir;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->dir = sys_get_temp_dir() . '/cv-test-' . uniqid();
+        File::ensureDirectoryExists("$this->dir/pdfs");
+        File::ensureDirectoryExists("$this->dir/thumbs");
+        config(['comics.base_dir' => "$this->dir/pdfs", 'comics.thumb_dir' => "$this->dir/thumbs"]);
+        config(['inertia.testing.ensure_pages_exist' => false]);
+    }
+
+    protected function tearDown(): void
+    {
+        File::deleteDirectory($this->dir);
+        parent::tearDown();
+    }
+
+    private function comic(array $attributes = [], bool $file = false): Comic
+    {
+        static $n = 0;
+        $n++;
+        $comic = Comic::create([
+            'title' => "Issue $n", 'filename' => "issue_$n.pdf", 'path' => "issue_$n.pdf",
+            'is_approved' => true, 'pages_count' => 10, ...$attributes,
+        ]);
+        if ($file) {
+            file_put_contents("$this->dir/pdfs/{$comic->path}", "%PDF-1.4 fake $n");
+        }
+
+        return $comic;
+    }
+
+    private function shelf(string $name, array $attributes = []): Shelf
+    {
+        return Shelf::create(['name' => $name, 'is_hidden' => false, 'is_common' => true, ...$attributes]);
+    }
+
+    private function admin(): User
+    {
+        Role::findOrCreate('admin');
+        $user = User::factory()->create(['is_admin' => true]);
+        $user->assignRole('admin');
+
+        return $user;
+    }
+
+    public function test_public_pages_render_for_guests(): void
+    {
+        $shelf = $this->shelf('balarama');
+        $comic = $this->comic(['published_date' => '2026-06-27']);
+        $comic->shelves()->attach($shelf);
+
+        foreach (['/', '/library', '/shelves', '/calendar', '/offline', '/login', '/register',
+            "/comics/{$comic->hash_id}", "/comics/{$comic->hash_id}/quick", "/shelves/{$shelf->hash_id}", '/search?q=issue', '/search'] as $url) {
+            $this->get($url)->assertOk();
+        }
+    }
+
+    public function test_signed_in_pages_render(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $this->comic();
+        foreach (['/', '/library', '/library?status=history', '/library?status=reading', '/library?status=completed',
+            '/library?status=unread&sort=popular', '/library?sort=title', '/profile', '/reading-stats', '/lists'] as $url) {
+            $this->get($url)->assertOk();
+        }
+    }
+
+    public function test_admin_pages_render(): void
+    {
+        $this->actingAs($this->admin());
+        $this->comic(['visual_hash' => 'ffffffffffffffff:10']);
+        $this->comic(['visual_hash' => 'fffffffffffffffe:10']);
+        foreach (['/dashboard', '/admin/comics', '/admin/comics?approval=trash', '/admin/comics?approval=pending&q=issue', '/admin/users',
+            '/admin/shelves', '/admin/categories', '/admin/roles', '/admin/settings', '/admin/ai-logs',
+            '/admin/ai-playground', '/admin/logs'] as $url) {
+            $this->get($url)->assertOk();
+        }
+        $this->get('/admin/duplicates')->assertInertia(fn(Assert $p) => $p->has('paginatedData.data', 1));
+    }
+
+    public function test_hidden_comics_are_not_reachable_by_others(): void
+    {
+        $hidden = $this->comic(['is_hidden' => true], file: true);
+        $pending = $this->comic(['is_approved' => false], file: true);
+        $secretShelf = $this->shelf('secret', ['is_hidden' => true]);
+        $shelved = $this->comic([], file: true);
+        $shelved->shelves()->attach($secretShelf);
+        $public = $this->comic([], file: true);
+
+        foreach ([null, User::factory()->create()] as $user) {
+            if ($user) $this->actingAs($user);
+            foreach ([$hidden, $pending, $shelved] as $comic) {
+                $this->get("/comics/{$comic->hash_id}")->assertNotFound();
+                $this->get("/comics/{$comic->hash_id}/quick")->assertNotFound();
+                $this->get("/comics/{$comic->hash_id}/serve")->assertForbidden();
+            }
+            $this->get("/comics/{$public->hash_id}/serve")->assertOk();
+            $this->get("/shelves/{$secretShelf->hash_id}")->assertNotFound();
+        }
+
+        $this->actingAs($this->admin())->get("/comics/{$hidden->hash_id}/serve")->assertOk();
+    }
+
+    public function test_share_link_works_without_an_account(): void
+    {
+        $comic = $this->comic(['is_hidden' => true], file: true);
+        $this->get(parse_url($comic->share_url, PHP_URL_PATH))->assertOk();
+        $this->get('/s/garbage')->assertNotFound();
+    }
+
+    public function test_missing_pdf_is_a_404_without_leaking_the_path(): void
+    {
+        $comic = $this->comic();
+        $this->get("/comics/{$comic->hash_id}/serve")->assertNotFound()->assertDontSee($this->dir);
+    }
+
+    public function test_the_dashboard_is_for_admins_only(): void
+    {
+        $this->actingAs(User::factory()->create())->get('/dashboard')->assertRedirect('/');
+        $this->get('/admin/comics')->assertForbidden();
+    }
+
+    public function test_reading_progress_and_time_are_recorded(): void
+    {
+        $user = User::factory()->create();
+        $comic = $this->comic();
+        $sync = fn($page, $seconds) => $this->actingAs($user)
+            ->postJson("/comics/{$comic->hash_id}/sync-time", ['page' => $page, 'seconds' => $seconds])->assertOk();
+
+        $sync(3, 20);
+        $sync(5, 40);
+        $sync(5, 999999); // a laptop that slept is not reading
+        $this->assertSame(1, ReadingLog::count());
+        $this->assertSame(360, (int) ReadingLog::first()->seconds_spent);
+        $this->get('/')->assertInertia(fn(Assert $p) => $p
+            ->where('continueReading.0.progress.percent', 50)->where('today.streak', 1)->where('today.seconds', 360));
+
+        $sync(10, 5);
+        $this->get('/')->assertInertia(fn(Assert $p) => $p->has('continueReading', 0));
+        $this->get('/library?status=completed')->assertInertia(fn(Assert $p) => $p->has('comics.data', 1));
+    }
+
+    public function test_mark_finished_toggles(): void
+    {
+        $user = User::factory()->create();
+        $comic = $this->comic();
+        $this->actingAs($user)->postJson("/comics/{$comic->hash_id}/read")->assertJson(['finished' => true]);
+        $this->postJson("/comics/{$comic->hash_id}/read")->assertJson(['finished' => false]);
+        $this->get('/library?status=unread')->assertInertia(fn(Assert $p) => $p->has('comics.data', 1));
+    }
+
+    public function test_read_later_and_lists(): void
+    {
+        $user = User::factory()->create();
+        [$a, $b] = [$this->comic(), $this->comic()];
+        $this->actingAs($user);
+
+        $this->postJson("/comics/{$a->hash_id}/save")->assertJson(['saved' => true]);
+        $this->postJson("/comics/{$b->hash_id}/save")->assertJson(['saved' => true]);
+        $list = ComicPlaylist::readLater($user);
+        $this->post("/lists/{$list->id}/reorder", ['order' => [$b->hash_id, $a->hash_id]]);
+        $this->assertSame([$b->id, $a->id], $list->comics()->pluck('comics.id')->all());
+        $this->postJson("/comics/{$a->hash_id}/save")->assertJson(['saved' => false]);
+
+        $hidden = $this->comic(['is_hidden' => true]);
+        $this->postJson("/lists/{$list->id}/comics", ['comic_id' => $hidden->hash_id])->assertNotFound();
+        $this->actingAs(User::factory()->create())->get("/lists/{$list->id}")->assertForbidden();
+    }
+
+    public function test_library_pages_as_json_for_infinite_scroll(): void
+    {
+        for ($i = 0; $i < 35; $i++) $this->comic();
+        $this->getJson('/library?page=2')->assertOk()->assertJsonCount(5, 'data')->assertJsonPath('total', 35);
+    }
+
+    public function test_search_matches_every_word_and_treats_wildcards_literally(): void
+    {
+        $this->comic(['title' => 'Balarama special 2024']);
+        $this->comic(['title' => 'Balarama 2025']);
+        $this->getJson('/search?q=' . urlencode('2024 balarama'))->assertJsonPath('total', 1);
+        $this->getJson('/search?q=' . urlencode('%%'))->assertJsonPath('total', 0);
+    }
+
+    public function test_shelf_catalog_counts_descendants_once_and_respects_visibility(): void
+    {
+        $root = $this->shelf('comics');
+        $child = $this->shelf('dc-week', ['parent_id' => $root->id]);
+        $both = $this->comic(['thumbnail' => 'old.jpg', 'published_date' => '2020-01-01']);
+        $both->shelves()->attach([$root->id, $child->id]);
+        $this->comic(['thumbnail' => 'new.jpg', 'published_date' => '2026-01-01'])->shelves()->attach($child);
+        $this->comic(['is_hidden' => true])->shelves()->attach($child);
+
+        DB::enableQueryLog();
+        $tree = (new ShelfCatalog(null))->tree();
+        $this->assertCount(2, DB::getQueryLog());
+        $this->assertSame(2, $tree[0]['count']);
+        $this->assertSame('/thumbs/new.jpg', $tree[0]['cover']);
+        $this->assertSame('Dc Week', $tree[0]['children'][0]['name']);
+    }
+
+    public function test_impossible_dates_do_not_roll_over(): void
+    {
+        $date = fn($name) => Comic::parseDateFromFilename($name)?->toDateString();
+        $this->assertSame('2026-05-16', $date('Grihalakshmi - May 16-31, 2026.pdf'));
+        $this->assertSame('2026-06-27', $date('balarama_27_06_2026.pdf'));
+        $this->assertSame('2023-06-28', $date('2023-06-28.pdf'));
+        $this->assertSame('2021-02-20', $date('20 February 2021'));
+        $this->assertSame('2024-04-12', $date('April 12 2024'));
+        $this->assertSame('2024-04-01', $date('april 2024'));
+        $this->assertNull($date('balabhumi_november_17_1017.pdf'));
+        $this->assertNull($date('no date'));
+    }
+
+    public function test_sync_keeps_trashed_comics_trashed_and_edited_titles_edited(): void
+    {
+        $edited = $this->comic(['title' => 'My better title'], file: true);
+        $trashed = $this->comic([], file: true);
+        $trashed->delete();
+
+        $this->artisan('app:sync-comics', ['--skip-visual-hash' => true])->assertSuccessful();
+        $this->assertSame('My better title', $edited->refresh()->title);
+        $this->assertSoftDeleted($trashed);
+
+        // A file that vanishes and returns brings its comic back.
+        rename("$this->dir/pdfs/{$edited->path}", "$this->dir/away.pdf");
+        $this->artisan('app:sync-comics', ['--skip-visual-hash' => true])->assertSuccessful();
+        $this->assertSoftDeleted($edited);
+        rename("$this->dir/away.pdf", "$this->dir/pdfs/{$edited->path}");
+        $this->artisan('app:sync-comics', ['--skip-visual-hash' => true])->assertSuccessful();
+        $this->assertNotSoftDeleted($edited);
+    }
+
+    public function test_sync_refuses_to_empty_the_library_when_the_drive_is_missing(): void
+    {
+        $comic = $this->comic();
+        $this->artisan('app:sync-comics')->assertFailed();
+        $this->assertNotSoftDeleted($comic);
+    }
+
+    public function test_bulk_permanent_delete_removes_files_but_keeps_shared_covers(): void
+    {
+        $this->actingAs($this->admin());
+        touch("$this->dir/thumbs/cover.jpg");
+        $original = $this->comic(['thumbnail' => 'cover.jpg'], file: true);
+        $copy = $this->comic(['thumbnail' => 'cover.jpg'], file: true);
+        $copy->delete();
+
+        $this->delete('/admin/comics/bulk-force-delete', ['ids' => [$copy->id]])->assertRedirect();
+        $this->assertDatabaseMissing('comics', ['id' => $copy->id]);
+        $this->assertFileDoesNotExist("$this->dir/pdfs/{$copy->path}");
+        $this->assertFileExists("$this->dir/thumbs/cover.jpg");
+        $this->assertFileExists("$this->dir/pdfs/{$original->path}");
+    }
+
+    public function test_chunked_upload_assembles_and_never_overwrites(): void
+    {
+        $this->actingAs($this->admin());
+        $body = '%PDF-1.4 ' . str_repeat('x', 3000);
+        file_put_contents("$this->dir/pdfs/new_27_06_2026.pdf", 'existing');
+
+        foreach (str_split($body, 1000) as $i => $chunk) {
+            $this->post('/admin/comics/upload/chunk', [
+                'upload_id' => 'abcdef12-3456', 'index' => $i,
+                'chunk' => UploadedFile::fake()->createWithContent('blob', $chunk),
+            ], ['Accept' => 'application/json'])->assertOk();
+        }
+        $this->postJson('/admin/comics/upload', [
+            'upload_id' => 'abcdef12-3456', 'filename' => 'new_27_06_2026.pdf', 'size' => strlen($body),
+        ])->assertCreated();
+
+        $this->assertSame('existing', file_get_contents("$this->dir/pdfs/new_27_06_2026.pdf"));
+        $this->assertSame($body, file_get_contents("$this->dir/pdfs/new_27_06_2026 (2).pdf"));
+        $this->assertSame('2026-06-27', Comic::first()->published_date->toDateString());
+
+        $this->postJson('/admin/comics/upload', ['upload_id' => 'abcdef12-3456', 'filename' => '../evil.pdf', 'size' => 1])->assertUnprocessable();
+    }
+
+    public function test_shelves_cannot_be_nested_inside_themselves(): void
+    {
+        $this->actingAs($this->admin());
+        $a = $this->shelf('a');
+        $b = $this->shelf('b', ['parent_id' => $a->id]);
+        $this->post("/admin/shelves/{$a->id}", ['name' => 'A', 'parent_id' => $b->id, 'is_hidden' => false])
+            ->assertSessionHas('error');
+        $this->assertNull($a->refresh()->parent_id);
+    }
+
+    public function test_the_ai_key_never_reaches_the_browser_and_blank_keeps_it(): void
+    {
+        $this->actingAs($this->admin());
+        Setting::set('ai_api_key', 'sk-secret');
+        $this->get('/admin/settings')->assertDontSee('sk-secret');
+        $this->post('/admin/settings', ['ai_enabled' => '1', 'ai_provider' => 'openai', 'ai_api_key' => '']);
+        $this->assertSame('sk-secret', Setting::get('ai_api_key'));
+    }
+
+    public function test_sign_ups_can_be_closed(): void
+    {
+        Setting::set('registration_open', '0');
+        $this->get('/register')->assertRedirect('/login');
+        $this->post('/register', [
+            'name' => 'X', 'email' => 'x@example.com', 'password' => 'password', 'password_confirmation' => 'password',
+        ])->assertForbidden();
+    }
+
+    public function test_admins_cannot_demote_themselves(): void
+    {
+        Role::findOrCreate('viewer');
+        $admin = $this->admin();
+        $this->actingAs($admin)->post("/admin/users/{$admin->id}/role", ['role' => 'viewer'])->assertSessionHas('error');
+        $this->assertTrue($admin->refresh()->isAdmin());
+    }
+
+    public function test_every_page_a_controller_renders_exists(): void
+    {
+        $missing = [];
+        foreach (File::allFiles(app_path('Http/Controllers')) as $file) {
+            preg_match_all("/Inertia::render\('([^']+)'/", $file->getContents(), $m);
+            foreach ($m[1] as $page) {
+                if (!is_file(resource_path("js/Pages/$page.jsx"))) {
+                    $missing[] = $page;
+                }
+            }
+        }
+        $this->assertSame([], $missing);
+    }
+
+    public function test_tags_are_a_list_even_when_stored_double_encoded(): void
+    {
+        $comic = $this->comic(['tags' => ['Action', 'ഹാസ്യം']]);
+        $this->assertSame(['Action', 'ഹാസ്യം'], $comic->fresh()->tags);
+
+        DB::table('comics')->where('id', $comic->id)->update(['tags' => json_encode(json_encode(['Old', 'Row']))]);
+        $this->assertSame(['Old', 'Row'], $comic->fresh()->tags);
+    }
+}

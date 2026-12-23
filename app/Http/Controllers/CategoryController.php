@@ -11,26 +11,21 @@ use Spatie\Permission\Models\Role;
 
 class CategoryController extends Controller
 {
-    public function show(Category $category)
+    public function show(Request $request, Category $category)
     {
-        $comics = $category->comics()
-            ->withCount('readers')
-            ->visible()
-            ->latest()
-            ->paginate(28)
-            ->through(fn($comic) => [
-                'id' => $comic->id,
-                'title' => $comic->title,
-                'thumbnail' => $comic->thumbnail,
-                'is_read' => Auth::check() ? $comic->isReadBy(Auth::user()) : false,
-                'readers_count' => $comic->readers_count,
-                'share_url' => $comic->share_url,
-                'rating' => $comic->rating,
-                'tags' => $comic->tags,
-            ]);
+        $user = $request->user();
+        abort_unless($user?->isAdmin() || Category::visible($user)->whereKey($category->id)->exists(), 404);
+
+        $comics = $category->comics()->visible($user)->withCard($user)
+            ->orderByRaw('published_date IS NULL')->orderByDesc('published_date')->orderByDesc('comics.id')
+            ->paginate(30)->through(fn($c) => $c->toCard());
+
+        if ($request->wantsJson() && !$request->header('X-Inertia')) {
+            return response()->json($comics);
+        }
 
         return Inertia::render('Categories/Show', [
-            'category' => $category,
+            'category' => $category->only('name', 'description'),
             'comics' => $comics,
             'breadcrumbs' => $this->getBreadcrumbs($category),
         ]);
@@ -41,6 +36,7 @@ class CategoryController extends Controller
         $categories = Category::with(['parent', 'sharedUsers', 'sharedRoles', 'user'])
             ->orderBy('parent_id')
             ->orderBy('sort_order')
+            ->withCount('comics')
             ->get();
         $parentCategories = Category::whereNull('parent_id')->get();
         $users = User::orderBy('name')->get(['id', 'name', 'email']);
@@ -83,11 +79,15 @@ class CategoryController extends Controller
             'is_common' => 'boolean',
         ]);
 
+        if ($request->parent_id == $category->id || $category->children()->whereKey($request->parent_id)->exists()) {
+            return back()->with('error', 'A category cannot be placed inside itself.');
+        }
+
         $category->update([
             'name' => $request->name,
             'parent_id' => $request->parent_id,
             'description' => $request->description,
-            'is_common' => $request->is_common,
+            'is_common' => $request->boolean('is_common', true),
         ]);
 
         return back()->with('success', 'Category updated successfully.');

@@ -4,30 +4,25 @@ import '../css/app.css';
 import { createRoot } from 'react-dom/client';
 import { createInertiaApp } from '@inertiajs/react';
 import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';
+import AppLayout from '@/Layouts/AppLayout';
+import AdminLayout from '@/Layouts/AdminLayout';
+import AuthLayout from '@/Layouts/AuthLayout';
 
-import { Toaster } from 'react-hot-toast';
-
-const appName = window.document.getElementsByTagName('title')[0]?.innerText || 'ComicVault';
+const layoutFor = (name) => {
+    if (name.startsWith('Auth/')) return (page) => <AuthLayout>{page}</AuthLayout>;
+    if (name.startsWith('Admin/')) return (page) => <AppLayout><AdminLayout>{page}</AdminLayout></AppLayout>;
+    return (page) => <AppLayout>{page}</AppLayout>;
+};
 
 createInertiaApp({
-    title: (title) => `${title} - ${appName}`,
-    resolve: (name) => resolvePageComponent(`./Pages/${name}.jsx`, import.meta.glob('./Pages/**/*.jsx')),
+    title: (title) => (title ? `${title} · ComicVault` : 'ComicVault'),
+    resolve: async (name) => {
+        const page = await resolvePageComponent(`./Pages/${name}.jsx`, import.meta.glob('./Pages/**/*.jsx'));
+        page.default.layout ??= layoutFor(name);
+        return page;
+    },
     setup({ el, App, props }) {
-        const root = createRoot(el);
-        root.render(
-            <>
-                <Toaster position="bottom-right" toastOptions={{
-                    style: {
-                        background: '#16161f',
-                        color: '#fff',
-                        border: '1px solid rgba(255,255,255,0.1)',
-                    },
-                }} />
-                <App {...props} />
-            </>
-        );
+        createRoot(el).render(<App {...props} />);
     },
-    progress: {
-        color: '#e8003d',
-    },
+    progress: { color: '#ffc527', delay: 150 },
 });

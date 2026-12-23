@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Jenssegers\ImageHash\ImageHash;
@@ -36,20 +37,35 @@ class Comic extends Model
         'publisher',
         'language',
         'isbn',
+        'missing_at',
     ];
-
-    protected $appends = ['encrypted_id', 'share_url'];
 
     protected $casts = [
         'is_hidden' => 'boolean',
         'is_personal' => 'boolean',
         'is_common' => 'boolean',
         'is_approved' => 'boolean',
-        'tags' => 'array',
         'rating' => 'float',
         'published_date' => 'date',
         'series_index' => 'float',
+        'missing_at' => 'datetime',
     ];
+
+    /** Always a list. Rows written by older AI runs were JSON-encoded twice. */
+    protected function tags(): Attribute
+    {
+        return Attribute::make(
+            get: function ($value) {
+                for ($i = 0; $i < 2 && is_string($value); $i++) {
+                    $value = json_decode($value, true);
+                }
+
+                return is_array($value) ? array_values(array_filter($value, 'is_string')) : null;
+            },
+            set: fn($value) => $value === null ? null
+                : (is_string($value) ? $value : json_encode(array_values($value), JSON_UNESCAPED_UNICODE)),
+        );
+    }
 
     public function getRouteKey()
     {
@@ -58,7 +74,7 @@ class Comic extends Model
 
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->findByHashId($value) ?? $this->where('id', $value)->first();
+        return static::findByPublicId($value);
     }
 
     public function getHashIdAttribute()
@@ -66,16 +82,33 @@ class Comic extends Model
         return base64_encode($this->id . 'comic_vault');
     }
 
+    /**
+     * Resolve either a plain numeric id or the obfuscated id used in URLs.
+     */
+    public static function findByPublicId($value): ?self
+    {
+        $id = static::publicIdToKey($value);
+
+        return $id ? static::find($id) : null;
+    }
+
+    public static function publicIdToKey($value): ?int
+    {
+        return ctype_digit((string) $value) ? (int) $value : static::decodeHashId($value);
+    }
+
     public static function findByHashId($hash)
     {
-        try {
-            $decoded = base64_decode($hash);
-            if (!$decoded) return null;
-            $id = str_replace('comic_vault', '', $decoded);
-            return self::find($id);
-        } catch (\Exception $e) {
-            return null;
-        }
+        $id = static::decodeHashId($hash);
+
+        return $id ? static::find($id) : null;
+    }
+
+    protected static function decodeHashId($hash): ?int
+    {
+        $decoded = base64_decode((string) $hash, true);
+
+        return $decoded !== false && preg_match('/^(\d+)comic_vault$/', $decoded, $m) ? (int) $m[1] : null;
     }
 
     public function getEncryptedIdAttribute()
@@ -91,7 +124,7 @@ class Comic extends Model
     public function readers()
     {
         return $this->belongsToMany(User::class, 'comic_user')
-            ->withPivot('last_read_page')
+            ->withPivot('last_read_page', 'total_seconds_spent')
             ->withTimestamps();
     }
 
@@ -129,16 +162,16 @@ class Comic extends Model
     {
         $user = $user ?? auth()->user();
 
-        if ($user && $user->hasRole('admin')) {
+        if ($user && $user->isAdmin()) {
             return $query;
         }
 
         return $query->where(function ($q) use ($user) {
             // Standard visibility
             $q->where(function ($sq) use ($user) {
-                $sq->where('is_hidden', false)
-                    ->where('is_personal', false)
-                    ->where('is_approved', true);
+                $sq->where('comics.is_hidden', false)
+                    ->where('comics.is_personal', false)
+                    ->where('comics.is_approved', true);
 
                 // Shelf privacy: Must not be ONLY in hidden shelves
                 $sq->where(function ($ssq) use ($user) {
@@ -151,7 +184,7 @@ class Comic extends Model
 
             if ($user) {
                 // Owner visibility
-                $q->orWhere('user_id', $user->id)
+                $q->orWhere('comics.user_id', $user->id)
                     // Direct sharing
                     ->orWhereHas('sharedWith', function ($sq) use ($user) {
                         $sq->where('users.id', $user->id);
@@ -173,28 +206,133 @@ class Comic extends Model
         });
     }
 
-    public function scopeSearch($query, $search)
+    /** Every word must match somewhere, so "balarama 2024" finds balarama_06_2024.pdf. */
+    public function scopeSearch($query, $search, array $extra = [])
     {
-        $s = trim((string) $search);
-        if ($s === '') {
-            return $query;
+        $columns = ['title', 'ai_summary', 'description', 'filename', 'author', 'series', 'publisher', 'tags', ...$extra];
+
+        foreach (array_slice(preg_split('/\s+/u', trim((string) $search), -1, PREG_SPLIT_NO_EMPTY), 0, 8) as $word) {
+            $like = '%' . addcslashes($word, '%_\\') . '%';
+            $query->where(function ($q) use ($columns, $like) {
+                foreach ($columns as $column) {
+                    $q->orWhere("comics.$column", 'like', $like);
+                }
+            });
         }
 
-        return $query->where(function ($q) use ($s) {
-            $q->where('title', 'like', '%' . $s . '%')
-                ->orWhere('ai_summary', 'like', '%' . $s . '%')
-                ->orWhere('description', 'like', '%' . $s . '%')
-                ->orWhere('filename', 'like', '%' . $s . '%')
-                ->orWhere('author', 'like', '%' . $s . '%')
-                ->orWhere('series', 'like', '%' . $s . '%')
-                ->orWhere('publisher', 'like', '%' . $s . '%')
-                ->orWhere('tags', 'like', '%' . $s . '%');
-        });
+        return $query;
     }
 
-    public function isReadBy(User $user)
+    /**
+     * What belongs on public-facing surfaces (home, recommendations): never hidden
+     * or pending material, even for admins who are allowed to see it elsewhere.
+     */
+    public function scopeStorefront($query, $user = null)
     {
-        return $this->readers()->where('user_id', $user->id)->exists();
+        return $query->visible($user)
+            ->where('comics.is_hidden', false)
+            ->where('comics.is_approved', true)
+            ->whereDoesntHave('shelves', fn($q) => $q->where('shelves.is_hidden', true)
+                ->orWhereHas('parent', fn($p) => $p->where('is_hidden', true)));
+    }
+
+    public function isVisibleTo(?User $user): bool
+    {
+        if ($user && $user->isAdmin()) {
+            return true;
+        }
+
+        return static::whereKey($this->id)->visible($user)->exists();
+    }
+
+    /**
+     * Absolute location of the PDF. Some old rows stored a URL-encoded path, so fall
+     * back to the decoded form only when the literal path does not exist.
+     */
+    public function absolutePath(): string
+    {
+        $base = rtrim(config('comics.base_dir'), '/') . '/';
+        $path = $base . ltrim($this->path, '/');
+
+        if (!file_exists($path) && str_contains($this->path, '%')) {
+            $decoded = $base . ltrim(rawurldecode($this->path), '/');
+            if (file_exists($decoded)) {
+                return $decoded;
+            }
+        }
+
+        return $path;
+    }
+
+    public function deleteFiles(): bool
+    {
+        $pdf = $this->absolutePath();
+        if (is_file($pdf) && !@unlink($pdf)) {
+            return false;
+        }
+
+        // A duplicate record can share its thumbnail with the original.
+        $shared = $this->thumbnail && static::withTrashed()
+            ->where('thumbnail', $this->thumbnail)->whereKeyNot($this->id)->exists();
+
+        if ($this->thumbnail && !$shared) {
+            $thumb = rtrim(config('comics.thumb_dir'), '/') . '/' . $this->thumbnail;
+            if (is_file($thumb)) {
+                @unlink($thumb);
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Everything a cover tile needs, loaded in a fixed number of queries.
+     */
+    public function scopeWithCard($query, ?User $user = null)
+    {
+        $query->with('shelves:id,name');
+
+        if ($user) {
+            $query->with(['readers' => fn($q) => $q->where('users.id', $user->id)]);
+        }
+
+        return $query;
+    }
+
+    public function toCard(): array
+    {
+        $pivot = $this->relationLoaded('readers') ? $this->readers->first()?->pivot : null;
+        $shelf = $this->relationLoaded('shelves') ? $this->shelves->first() : null;
+
+        return [
+            'id' => $this->hash_id,
+            'title' => $this->title,
+            'thumbnail' => $this->thumbnail,
+            'date' => $this->published_date?->format('Y-m-d'),
+            'shelf' => $shelf?->label(),
+            'pages' => $this->pages_count,
+            'size' => $this->file_size,
+            'rating' => $this->rating,
+            'hidden' => (bool) $this->is_hidden,
+            'personal' => (bool) $this->is_personal,
+            'progress' => static::progressFor($pivot, $this->pages_count),
+        ];
+    }
+
+    /** @return array{page:int, percent:int, finished:bool}|null */
+    public static function progressFor($pivot, ?int $pages): ?array
+    {
+        if (!$pivot) {
+            return null;
+        }
+
+        $page = max(1, (int) $pivot->last_read_page);
+
+        return [
+            'page' => $page,
+            'percent' => $pages ? min(100, (int) round($page / $pages * 100)) : 0,
+            'finished' => $pages ? $page >= $pages : false,
+        ];
     }
 
     /**
@@ -276,11 +414,10 @@ class Comic extends Model
         return $count > 0 ? $count : null;
     }
 
-    public function generateThumbnail()
+    public function generateThumbnail(bool $force = false)
     {
-        $baseDir = rtrim(config('comics.base_dir'), '/');
         $thumbDir = rtrim(config('comics.thumb_dir'), '/');
-        $absolutePdfPath = $baseDir . '/' . ltrim($this->path, '/');
+        $absolutePdfPath = $this->absolutePath();
 
         if (!file_exists($absolutePdfPath)) {
             return false;
@@ -304,7 +441,8 @@ class Comic extends Model
             str_replace('.pdf', '.Pdf.png', $basename),
         ];
 
-        foreach ($patterns as $pattern) {
+        // Regenerating must render the page again, not rediscover the existing file.
+        foreach ($force ? [] : $patterns as $pattern) {
             if (file_exists($thumbDir . "/" . $pattern)) {
                 $this->update(['thumbnail' => $pattern]);
                 return true;
@@ -373,62 +511,57 @@ class Comic extends Model
         // 1. Full matches with month names (using word boundaries to avoid partial matches)
         $months = '\b(?:January|February|March|April|May|June|July|August|Auguest|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\b';
 
+        // "May 16-31, 2026": an issue covering a range is dated by its first day
+        if (preg_match('/(' . $months . ')\s+(\d{1,2})\s+(\d{1,2})\s+(\d{4})/i', $clean, $m)) {
+            if ($date = self::safeDate($m[4], $m[1], $m[2])) return $date;
+        }
+
         // Month Day Year or Day Month Year
         if (preg_match('/(?:(' . $months . ')\s+(\d{1,2})|(\d{1,2})\s+(' . $months . '))\s+(\d{4})/i', $clean, $matches)) {
             $month = !empty($matches[1]) ? $matches[1] : $matches[4];
             $day = !empty($matches[2]) ? $matches[2] : $matches[3];
             $year = $matches[5];
 
-            // Normalize month name for Carbon
-            if (stripos($month, 'Augu') === 0) $month = 'August';
-            if (stripos($month, 'Sept') === 0) $month = 'September';
-
-            try {
-                return \Carbon\Carbon::parse("$month $day $year");
-            } catch (\Exception $e) {
-            }
+            if ($date = self::safeDate($year, $month, $day)) return $date;
         }
 
         // Year Month Day (numeric or with month name)
         if (preg_match('/(\d{4})\s+(' . $months . '|\d{1,2})\s+(\d{1,2})/i', $clean, $matches)) {
-            $year = $matches[1];
-            $month = $matches[2];
-            $day = $matches[3];
-
-            if (!is_numeric($month)) {
-                if (stripos($month, 'Augu') === 0) $month = 'August';
-                if (stripos($month, 'Sept') === 0) $month = 'September';
-            }
-
-            try {
-                return \Carbon\Carbon::parse("$year-$month-$day");
-            } catch (\Exception $e) {
-            }
+            if ($date = self::safeDate($matches[1], $matches[2], $matches[3])) return $date;
         }
 
-        // 2. Numeric patterns (D M Y or M D Y)
+        // 2. Numeric patterns: D M Y first, then M D Y
         if (preg_match('/(\d{1,2})\s+(\d{1,2})\s+(\d{4})/', $clean, $matches)) {
-            try {
-                // Try D-M-Y first
-                return \Carbon\Carbon::createFromFormat('d m Y', $matches[1] . ' ' . $matches[2] . ' ' . $matches[3])->startOfDay();
-            } catch (\Exception $e) {
-                try {
-                    // Try M-D-Y
-                    return \Carbon\Carbon::createFromFormat('m d Y', $matches[1] . ' ' . $matches[2] . ' ' . $matches[3])->startOfDay();
-                } catch (\Exception $ee) {
-                }
-            }
+            $date = self::safeDate($matches[3], $matches[2], $matches[1])
+                ?? self::safeDate($matches[3], $matches[1], $matches[2]);
+            if ($date) return $date;
         }
 
         // 3. Month Year only
         if (preg_match('/(' . $months . ')\s+(\d{4})/i', $clean, $matches)) {
-            try {
-                return \Carbon\Carbon::parse($matches[0])->startOfMonth();
-            } catch (\Exception $e) {
-            }
+            return self::safeDate($matches[2], $matches[1], 1);
         }
 
         return null;
     }
 
+    /**
+     * Build a date only when it really exists. Carbon rolls impossible dates over
+     * (day 16, month 31 silently becomes July 2028), which mis-sorts the library.
+     */
+    private static function safeDate($year, $month, $day): ?\Carbon\Carbon
+    {
+        if (!is_numeric($month)) {
+            $map = ['jan' => 1, 'feb' => 2, 'mar' => 3, 'apr' => 4, 'may' => 5, 'jun' => 6,
+                'jul' => 7, 'aug' => 8, 'sep' => 9, 'oct' => 10, 'nov' => 11, 'dec' => 12];
+            $month = $map[strtolower(substr($month, 0, 3))] ?? 0;
+        }
+
+        $year = (int) $year;
+        if ($year < 1800 || $year > (int) date('Y') + 2 || !checkdate((int) $month, (int) $day, $year)) {
+            return null;
+        }
+
+        return \Carbon\Carbon::create($year, (int) $month, (int) $day)->startOfDay();
+    }
 }

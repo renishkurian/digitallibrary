@@ -29,3 +29,6 @@ Thumbs.db
 
 # Thumbnails (symlinked on production)
 /public/thumbs
+
+# Stray production database copy
+/html

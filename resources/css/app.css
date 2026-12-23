@@ -1,164 +1,107 @@
+@import '@fontsource-variable/anek-latin/wdth.css';
+@import '@fontsource-variable/anek-malayalam/wdth.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-:root {
-    --bg: #05050a;
-    --bg2: #07070f;
-    --surface: #0e0e1a;
-    --card: #13131d;
-    --accent: #e8003d;
-    --accent-hover: #ff1050;
-    --accent-glow: rgba(232, 0, 61, 0.35);
-    --text: #f0f0f5;
-    --text-muted: #7070a0;
-    --text-dim: #4a4a6a;
-    --border: rgba(255, 255, 255, 0.06);
-    --border-hover: rgba(255, 255, 255, 0.14);
-    --font-display: 'Bebas Neue', sans-serif;
-    --font-body: 'DM Sans', sans-serif;
-}
-
-body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-body);
-    font-weight: 300;
-    min-height: 100dvh;
-    overflow-x: hidden;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-}
-
-/* ── SELECTION ── */
-::selection {
-    background: rgba(232, 0, 61, 0.25);
-    color: #fff;
-}
-
-/* ── SCROLLBAR ── */
-::-webkit-scrollbar {
-    width: 3px;
-    height: 3px;
-}
-
-::-webkit-scrollbar-track {
-    background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-    background: var(--accent);
-    border-radius: 99px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-    background: var(--accent-hover);
-}
-
-/* ── SCROLLBAR HIDE UTILITY ── */
-.scrollbar-hide::-webkit-scrollbar {
-    display: none;
-}
-.scrollbar-hide {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-}
-
-/* ── PAGINATION ── */
-.pagination {
-    margin-top: 40px;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 12px;
-    font-family: var(--font-body);
-}
-
-.pagination svg {
-    width: 20px;
-    height: 20px;
-    display: inline-block;
-    vertical-align: middle;
-}
-
-/* Pagination links styling */
-.pagination a,
-.pagination span {
-    color: var(--text-dim);
-    text-decoration: none;
-    transition: color 0.2s, background 0.2s;
-    border-radius: 8px;
-    padding: 4px 8px;
-}
-
-.pagination a:hover {
-    color: var(--accent);
-    background: rgba(232, 0, 61, 0.08);
-}
-
-.pagination .active,
-.pagination span[aria-current="page"] {
-    color: var(--text);
-    font-weight: 600;
-    background: rgba(255, 255, 255, 0.06);
-}
-
-/* ── ANIMATIONS ── */
-@keyframes slideDown {
-    from { opacity: 0; transform: translateY(-10px); }
-    to   { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes fadeIn {
-    from { opacity: 0; }
-    to   { opacity: 1; }
-}
-
-@keyframes fadeUp {
-    from { opacity: 0; transform: translateY(12px); }
-    to   { opacity: 1; transform: translateY(0); }
-}
-
-.animate-slideDown { animation: slideDown 0.2s cubic-bezier(0.16,1,0.3,1); }
-.animate-fadeIn    { animation: fadeIn  0.3s ease-out; }
-.animate-fadeUp    { animation: fadeUp  0.3s cubic-bezier(0.16,1,0.3,1); }
-
-/* ── REDUCED MOTION ── */
-@media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-        animation-duration: 0.01ms !important;
-        transition-duration: 0.01ms !important;
+@layer base {
+    :root {
+        color-scheme: light;
+        --page: 238 241 247;
+        --surface: 255 255 255;
+        --sunk: 225 230 240;
+        --line: 206 214 228;
+        --ink: 19 26 44;
+        --muted: 77 88 112;
+        --brand: 255 197 39;
+        --brand-ink: 19 26 44;
+        --accent: 190 38 14;
+        --ok: 17 108 69;
+        --tabbar: calc(3.75rem + env(safe-area-inset-bottom, 0px));
     }
+
+    .dark {
+        color-scheme: dark;
+        --page: 14 19 34;
+        --surface: 24 32 54;
+        --sunk: 9 13 25;
+        --line: 45 56 86;
+        --ink: 238 241 250;
+        --muted: 163 174 200;
+        --accent: 255 132 105;
+        --ok: 99 212 156;
+    }
+
+    html { -webkit-text-size-adjust: 100%; scroll-padding-top: 5rem; }
+
+    body {
+        @apply bg-page text-ink font-sans antialiased;
+        min-height: 100dvh;
+        overflow-wrap: anywhere;
+    }
+
+    h1, h2, h3 { text-wrap: balance; }
+
+    button, a, label, summary { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+
+    :focus-visible { outline: 3px solid rgb(var(--brand)); outline-offset: 2px; box-shadow: 0 0 0 2px rgb(var(--ink)); }
+
+    ::selection { background: rgb(var(--brand)); color: rgb(var(--brand-ink)); }
 }
 
-/* ── MOBILE READER ── */
-.cv-scroll {
-    touch-action: pan-y pinch-zoom;
-    -webkit-overflow-scrolling: touch;
+@layer components {
+    /* Masthead lettering: the wide, heavy cut of Anek. */
+    .display { font-stretch: 118%; font-weight: 800; line-height: 1.1; letter-spacing: -0.015em; }
+    /* Titles can be Malayalam, whose stacked letters need more room. */
+    .display-title { line-height: 1.28; }
+
+    .btn {
+        @apply inline-flex min-h-11 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 text-base font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-primary { @apply bg-brand text-brand-ink hover:bg-brand/85; }
+    .btn-plain { @apply border border-line bg-surface text-ink hover:border-muted; }
+    .btn-quiet { @apply text-ink hover:bg-sunk; }
+    .btn-danger { @apply bg-accent text-surface hover:bg-accent/85; }
+    .btn-icon { @apply inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-ink transition-colors hover:bg-sunk disabled:opacity-40; }
+
+    /* 16px text: anything smaller makes iOS zoom the page on focus. */
+    .field { @apply block min-h-11 w-full rounded-lg border border-line bg-surface px-3 py-2 text-base text-ink placeholder:text-muted focus:border-ink; }
+    select.field { @apply appearance-none truncate bg-no-repeat pr-9; background-position: right 0.65rem center; background-size: 1rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237a86a3' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); }
+    .check { @apply h-5 w-5 shrink-0 rounded accent-current; }
+
+    .panel { @apply rounded-xl border border-line bg-surface; }
+    .chip { @apply inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-3.5 text-[15px] font-medium text-ink transition-colors hover:border-muted; }
+    .chip-on { @apply border-ink bg-ink text-page hover:border-ink; }
+    .tag { @apply inline-flex items-center rounded px-1.5 py-0.5 text-[13px] font-semibold leading-tight; }
+
+    .rail { @apply flex snap-x gap-3 overflow-x-auto overscroll-x-contain sm:gap-4; scrollbar-width: none; scroll-padding-inline: 1rem; }
+    @media (min-width: 640px) { .rail { scroll-padding-inline: 1.5rem; } }
+    .rail::-webkit-scrollbar { display: none; }
+    .rail > * { @apply snap-start; }
+
+    .cover-grid { @apply grid grid-cols-2 gap-x-3 gap-y-5 min-[480px]:grid-cols-3 sm:gap-x-4 md:grid-cols-4 xl:grid-cols-6; }
+
+    /* Bottom sheet on phones, centred dialog from 640px. */
+    dialog.sheet {
+        @apply m-0 max-h-[88dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-2xl bg-surface p-0 text-ink;
+        position: fixed;
+        inset: auto 0 0 0;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    dialog.sheet[open] { animation: sheet-up 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+    dialog::backdrop { background: rgb(6 9 18 / 0.6); }
+    @media (min-width: 640px) {
+        dialog.sheet { @apply m-auto w-[min(32rem,calc(100vw-2rem))] rounded-2xl; inset: 0; height: fit-content; }
+        dialog.sheet-wide { width: min(52rem, calc(100vw - 2rem)); }
+    }
+    dialog.overlay { @apply m-0 h-dvh max-h-none w-full max-w-none bg-page p-0 text-ink; }
 }
 
-.cv-reader-safe-top {
-    padding-top: env(safe-area-inset-top, 0px);
-}
+@keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } }
 
-.cv-reader-safe-bottom {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-}
+body:has(dialog[open]) { overflow: hidden; }
 
-/* ── 3D FLIP UTILS ── */
-.perspective-1000 {
-    perspective: 1000px;
-}
-
-.preserve-3d {
-    transform-style: preserve-3d;
-}
-
-.backface-hidden {
-    backface-visibility: hidden;
-    -webkit-backface-visibility: hidden;
-}
-
-.rotate-y-180 {
-    transform: rotateY(180deg);
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

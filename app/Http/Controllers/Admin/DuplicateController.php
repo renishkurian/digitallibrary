@@ -31,43 +31,42 @@ class DuplicateController extends Controller
             });
         }
 
-        $allComics = $query->get();
+        $allComics = $query->get(['id', 'title', 'path', 'filename', 'thumbnail', 'is_approved', 'visual_hash', 'file_size']);
 
-        // Group by perceptual similarity using manual hamming distance on hex strings
-        $groups   = [];
-        $assigned = [];
-
+        // Only comics with the same page count can match, so compare within those buckets.
+        $buckets = [];
         foreach ($allComics as $comic) {
-            if (isset($assigned[$comic->id])) continue;
-
             [$hex, $pages] = array_pad(explode(':', $comic->visual_hash, 2), 2, null);
-            if (!$hex || !$pages) continue;
-
-            $group = collect([$comic]);
-            $assigned[$comic->id] = true;
-
-            foreach ($allComics as $other) {
-                if (isset($assigned[$other->id])) continue;
-
-                [$otherHex, $otherPages] = array_pad(explode(':', $other->visual_hash, 2), 2, null);
-
-                if ($otherPages !== $pages) continue;
-
-                $distance = $this->hammingDistanceHex($hex, $otherHex);
-                if ($distance !== null && $distance <= self::HASH_THRESHOLD) {
-                    $group->push($other);
-                    $assigned[$other->id] = true;
-                }
+            if ($hex && $pages) {
+                $buckets[$pages][] = [$hex, $comic];
             }
+        }
 
-            if ($group->count() > 1) {
-                $groups[] = $group;
+        $groups = [];
+        foreach ($buckets as $bucket) {
+            $assigned = [];
+            foreach ($bucket as $i => [$hex, $comic]) {
+                if (isset($assigned[$i])) continue;
+
+                $group = collect([$comic]);
+                for ($j = $i + 1, $n = count($bucket); $j < $n; $j++) {
+                    if (isset($assigned[$j])) continue;
+                    $distance = $this->hammingDistanceHex($hex, $bucket[$j][0]);
+                    if ($distance !== null && $distance <= self::HASH_THRESHOLD) {
+                        $group->push($bucket[$j][1]);
+                        $assigned[$j] = true;
+                    }
+                }
+
+                if ($group->count() > 1) {
+                    $groups[] = $group;
+                }
             }
         }
 
         // Paginate the groups manually
         $perPage     = 10;
-        $currentPage = (int) $request->input('page', 1);
+        $currentPage = max(1, (int) $request->input('page', 1));
         $total       = count($groups);
         $slice       = array_slice($groups, ($currentPage - 1) * $perPage, $perPage);
 
@@ -86,7 +85,8 @@ class DuplicateController extends Controller
                     'filename'    => $comic->filename,
                     'thumbnail'   => $comic->thumbnail,
                     'is_approved' => $comic->is_approved,
-                    'shelf'       => $comic->shelves->pluck('name')->join(', ') ?: 'No Shelf',
+                    'public_id'   => $comic->hash_id,
+                    'shelf'       => $comic->shelves->map->label()->join(', ') ?: 'No shelf',
                     'size'        => $this->getFileSize($comic->path),
                     'size_bytes'  => $this->getFileSizeBytes($comic->path),
                 ])->values(),
@@ -134,96 +134,39 @@ class DuplicateController extends Controller
 
     public function destroy(Comic $comic)
     {
-        $baseDir  = config('comics.base_dir');
-        $fullPath = $baseDir . '/' . ltrim($comic->path, '/');
-
-        LoggingService::info("Attempting to delete duplicate file", [
-            'id'       => $comic->id,
-            'path'     => $comic->path,
-            'fullPath' => $fullPath,
-            'exists'   => File::exists($fullPath),
-        ]);
-
-        $success = false;
-
-        if (File::exists($fullPath)) {
-            $success = @unlink($fullPath);
-            if (!$success) {
-                $error       = error_get_last();
-                $permissions = substr(sprintf('%o', fileperms($fullPath)), -4);
-                $owner       = function_exists('posix_getpwuid') ? posix_getpwuid(fileowner($fullPath))['name'] : fileowner($fullPath);
-
-                LoggingService::error("Failed to delete physical file", [
-                    'path'         => $fullPath,
-                    'error'        => $error['message'] ?? 'Unknown error',
-                    'permissions'  => $permissions,
-                    'owner'        => $owner,
-                    'is_writable'  => is_writable($fullPath),
-                    'dir_writable' => is_writable(dirname($fullPath)),
-                ]);
-            } else {
-                LoggingService::info("Physical file deleted successfully", ['path' => $fullPath]);
-            }
-        } else {
-            LoggingService::warning("Physical file does not exist during deletion attempt", ['path' => $fullPath]);
-            $success = true;
-        }
-
-        if ($success) {
-            $comic->delete();
-            return back()->with('success', 'Duplicate file deleted successfully.');
-        }
-
-        return back()->with('error', 'Failed to delete the physical file. The database record has been kept to prevent data loss. Please check system logs for permission details.');
+        return $this->deletePermanently(collect([$comic]));
     }
 
     public function bulkDestroy(Request $request)
     {
-        $ids = $request->input('ids', []);
+        $request->validate(['ids' => 'required|array', 'ids.*' => 'integer|exists:comics,id']);
 
-        if (empty($ids)) {
-            return back()->with('error', 'No files selected for deletion.');
-        }
+        return $this->deletePermanently(Comic::whereIn('id', $request->ids)->get());
+    }
 
-        $comics  = Comic::whereIn('id', $ids)->get();
-        $baseDir = config('comics.base_dir');
-        $count   = 0;
-        $failed  = 0;
+    private function deletePermanently($comics)
+    {
+        $deleted = 0;
+        $failed = [];
 
         foreach ($comics as $comic) {
-            $fullPath = $baseDir . '/' . ltrim($comic->path, '/');
-            $success  = false;
-
-            if (File::exists($fullPath)) {
-                $success = @unlink($fullPath);
-                if (!$success) {
-                    $error       = error_get_last();
-                    $permissions = substr(sprintf('%o', fileperms($fullPath)), -4);
-                    $owner       = function_exists('posix_getpwuid') ? posix_getpwuid(fileowner($fullPath))['name'] : fileowner($fullPath);
-
-                    LoggingService::error("Failed to bulk delete physical file", [
-                        'path'        => $fullPath,
-                        'error'       => $error['message'] ?? 'Unknown error',
-                        'permissions' => $permissions,
-                        'owner'       => $owner,
-                    ]);
-                    $failed++;
-                }
+            if ($comic->deleteFiles()) {
+                $comic->forceDelete();
+                $deleted++;
             } else {
-                $success = true;
-            }
-
-            if ($success) {
-                $comic->delete();
-                $count++;
+                $failed[] = $comic->path;
             }
         }
 
-        if ($failed > 0) {
-            return back()->with('warning', "$count duplicates deleted. $failed files could not be deleted due to server permissions (see logs).");
+        if ($failed) {
+            LoggingService::error('Could not delete duplicate files', ['paths' => $failed]);
+
+            return back()->with('error', "$deleted deleted. " . count($failed) . ' could not be deleted: the server has no permission to remove the file.');
         }
 
-        return back()->with('success', "$count duplicate files deleted successfully.");
+        LoggingService::info('Deleted duplicate files', ['count' => $deleted]);
+
+        return back()->with('success', $deleted . ' ' . ($deleted === 1 ? 'file' : 'files') . ' deleted.');
     }
 
     /**

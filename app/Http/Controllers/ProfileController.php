@@ -7,17 +7,18 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Redirect;
-use Illuminate\View\View;
+use Inertia\Inertia;
+use Inertia\Response;
 
 class ProfileController extends Controller
 {
     /**
      * Display the user's profile form.
      */
-    public function edit(Request $request): View
+    public function edit(Request $request): Response
     {
-        return view('profile.edit', [
-            'user' => $request->user(),
+        return Inertia::render('Profile/Edit', [
+            'dailyGoal' => $request->user()->daily_goal_minutes ?? 15,
         ]);
     }
 
@@ -35,6 +36,14 @@ class ProfileController extends Controller
         $request->user()->save();
 
         return Redirect::route('profile.edit')->with('status', 'profile-updated');
+    }
+
+    public function updateGoal(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['daily_goal_minutes' => 'required|integer|min:5|max:240']);
+        $request->user()->update($data);
+
+        return back()->with('success', 'Daily goal set to ' . $data['daily_goal_minutes'] . ' minutes.');
     }
 
     /**

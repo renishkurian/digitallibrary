@@ -58,16 +58,16 @@ class Shelf extends Model
         return $ids;
     }
 
-    protected $appends = ['aggregate_comics_count', 'hash_id'];
-
-    public function getAggregateComicsCountAttribute()
+    /** Human-friendly name: folder names arrive as "balarama-chithtrakathakal". */
+    public function label(): string
     {
-        $user = auth()->check() ? auth()->user() : null;
-        $count = $this->comics()->visible($user)->count();
-        foreach ($this->children as $child) {
-            $count += $child->aggregate_comics_count;
-        }
-        return $count;
+        $name = preg_replace('/(?<=\p{L})-(?=\p{L})/u', ' ', str_replace('_', ' ', $this->name));
+
+        return mb_strtoupper(mb_substr($name, 0, 1)) . preg_replace_callback(
+            '/(?<=\s)\p{Ll}/u',
+            fn($m) => mb_strtoupper($m[0]),
+            mb_substr($name, 1)
+        );
     }
 
     public function getRouteKey()
@@ -77,7 +77,7 @@ class Shelf extends Model
 
     public function resolveRouteBinding($value, $field = null)
     {
-        return $this->findByHashId($value) ?? $this->where('id', $value)->first();
+        return ctype_digit((string) $value) ? static::find((int) $value) : static::findByHashId($value);
     }
 
     public function getHashIdAttribute()
@@ -86,35 +86,13 @@ class Shelf extends Model
         return base64_encode($this->id . 'balarama');
     }
 
-    public function getDisplayCoverImageAttribute()
-    {
-        if ($this->cover_image) {
-            return '/shelves/' . $this->cover_image;
-        }
-
-        $user = auth()->check() ? auth()->user() : null;
-        $comic = $this->comics()->visible($user)->whereNotNull('thumbnail')->latest()->first();
-
-        if (!$comic && $this->children()->count() > 0) {
-            foreach ($this->children as $child) {
-                $comic = $child->comics()->visible($user)->whereNotNull('thumbnail')->latest()->first();
-                if ($comic) break;
-            }
-        }
-
-        if ($comic && $comic->thumbnail) {
-            return '/thumbs/' . $comic->thumbnail;
-        }
-
-        return null;
-    }
-
     public static function findByHashId($hash)
     {
-        $decoded = base64_decode($hash);
-        if (!$decoded) return null;
-        $id = str_replace('balarama', '', $decoded);
-        return self::find($id);
+        $decoded = base64_decode((string) $hash, true);
+
+        return $decoded !== false && preg_match('/^(\d+)balarama$/', $decoded, $m)
+            ? static::find((int) $m[1])
+            : null;
     }
 
     public function scopeVisible($query, $user = null)
@@ -123,17 +101,17 @@ class Shelf extends Model
 
         return $query->where(function ($q) use ($user) {
             // Admins see everything
-            if ($user && isset($user->is_admin) && ($user->is_admin || $user->hasRole('admin'))) {
+            if ($user && $user->isAdmin()) {
                 return $q;
             }
 
             // Normal visibility rules
-            $q->where('is_hidden', false);
+            $q->where('shelves.is_hidden', false);
 
             $q->where(function ($inner) use ($user) {
-                $inner->where('is_common', true);
+                $inner->where('shelves.is_common', true);
                 if ($user) {
-                    $inner->orWhere('user_id', $user->id);
+                    $inner->orWhere('shelves.user_id', $user->id);
                 }
             });
         });

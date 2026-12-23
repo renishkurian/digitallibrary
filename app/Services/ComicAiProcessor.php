@@ -80,7 +80,7 @@ class ComicAiProcessor
         $comic->update([
             'ai_summary' => $metadata['summary'] ?? null,
             'rating' => $metadata['rating'] ?? null,
-            'tags' => isset($metadata['tags']) ? json_encode($metadata['tags']) : null,
+            'tags' => $metadata['tags'] ?? null,
         ]);
 
         Log::info("ComicAiProcessor: successfully generated AI metadata for comic {$comic->id}", [

@@ -15,7 +15,7 @@ class AdminMiddleware
      */
     public function handle(Request $request, Closure $next): Response
     {
-        if ($request->user() && ($request->user()->is_admin || $request->user()->hasRole('admin'))) {
+        if ($request->user()?->isAdmin()) {
             return $next($request);
         }
 

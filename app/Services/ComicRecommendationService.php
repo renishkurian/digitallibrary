@@ -22,7 +22,8 @@ class ComicRecommendationService
         }
 
         $q = Comic::query()
-            ->visible()
+            ->storefront()
+            ->with('shelves:id,name')
             ->where('comics.id', '!=', $seed->id);
 
         $q->where(function ($outer) use ($seed, $seedTags) {
@@ -36,12 +37,6 @@ class ComicRecommendationService
             if ($seed->language) {
                 $outer->orWhere('language', $seed->language);
             }
-            if ($seed->publisher && $seed->language) {
-                $outer->orWhere(function ($p) use ($seed) {
-                    $p->where('publisher', $seed->publisher)
-                        ->where('language', $seed->language);
-                });
-            }
             foreach (array_slice($seedTags, 0, 12) as $tag) {
                 $safe = addcslashes($tag, '%_\\');
                 $outer->orWhere('tags', 'like', '%' . $safe . '%');
@@ -49,7 +44,14 @@ class ComicRecommendationService
         });
 
         /** @var BaseCollection<int, Comic> $candidates */
-        $candidates = $q->limit(120)->get();
+        // Strongest matches first, so the cap never cuts off the series in favour of
+        // comics that merely share a language.
+        $candidates = $q
+            ->orderByRaw('CASE WHEN series = ? THEN 0 WHEN publisher = ? THEN 1 ELSE 2 END', [
+                (string) $seed->series, (string) $seed->publisher,
+            ])
+            ->orderByDesc('published_date')->orderByDesc('comics.id')
+            ->limit(120)->get();
 
         $scored = $candidates->map(function (Comic $c) use ($seed, $seedTags) {
             $score = 0;

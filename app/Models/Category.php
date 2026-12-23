@@ -52,7 +52,13 @@ class Category extends Model
 
         static::creating(function ($category) {
             if (empty($category->slug)) {
-                $category->slug = Str::slug($category->name);
+                // Str::slug() is empty for Malayalam names, and the column is unique.
+                $base = Str::slug($category->name) ?: 'category-' . Str::lower(Str::random(6));
+                $slug = $base;
+                for ($i = 2; static::where('slug', $slug)->exists(); $i++) {
+                    $slug = "$base-$i";
+                }
+                $category->slug = $slug;
             }
         });
     }

@@ -2,118 +2,80 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Comic;
 use App\Models\Shelf;
+use App\Services\ShelfCatalog;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Illuminate\Support\Facades\Auth;
 
 class ShelfController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
-        $shelves = Shelf::visible(Auth::user())
-            ->whereNull('parent_id')
-            ->withCount('comics')
-            ->with(['children' => fn($q) => $q->visible(Auth::user())->withCount('comics')])
-            ->orderBy('name')
-            ->get();
-
         return Inertia::render('Shelves/Index', [
-            'shelves' => $shelves->map(fn($s) => [
-                'id' => $s->hash_id,
-                'name' => ucfirst(str_replace('_', ' ', $s->name)),
-                'description' => $s->description,
-                'cover_image' => $s->display_cover_image,
-                'comics_count' => $s->aggregate_comics_count,
-                'children' => $s->children->map(fn($c) => [
-                    'id' => $c->hash_id,
-                    'name' => ucfirst(str_replace('_', ' ', $c->name)),
-                    'comics_count' => $c->aggregate_comics_count,
-                ])
-            ]),
+            'shelves' => (new ShelfCatalog($request->user()))->tree()
+                ->filter(fn($s) => $s['count'] > 0)
+                ->map(fn($s) => [...$s, 'children' => count($s['children'])])->values(),
         ]);
     }
 
     public function show(Shelf $shelf, Request $request)
     {
+        $user = $request->user();
+        abort_unless(Shelf::visible($user)->whereKey($shelf->id)->exists(), 404);
 
-        if (!$shelf) abort(404);
+        $ids = array_merge([$shelf->id], $shelf->getDescendantIds());
+        $comics = Comic::visible($user)->withCard($user)
+            ->whereHas('shelves', fn($q) => $q->whereIn('shelves.id', $ids))
+            ->orderByRaw('published_date IS NULL')
+            ->when(
+                $request->sort === 'oldest',
+                fn($q) => $q->orderBy('published_date')->orderBy('title'),
+                fn($q) => $q->orderByDesc('published_date')->orderBy('title')
+            )
+            ->paginate(30)->withQueryString()->through(fn(Comic $c) => $c->toCard());
 
-        if ($shelf->is_hidden && (!Auth::check() || (!Auth::user()->is_admin && !Auth::user()->hasRole('admin')))) {
-            abort(403);
+        if ($request->wantsJson() && !$request->header('X-Inertia')) {
+            return response()->json($comics);
         }
 
-        $shelf->load(['parent', 'children']);
-
-        $allShelfIds = array_merge([$shelf->id], $shelf->getDescendantIds());
-
-        $comics = \App\Models\Comic::whereHas('shelves', function ($query) use ($allShelfIds) {
-            $query->whereIn('shelves.id', $allShelfIds);
-        })
-            ->visible(Auth::user())
-            ->withCount('readers')
-            ->orderBy('published_date', 'desc')
-            ->orderBy('title', 'asc')
-            ->paginate(24);
+        $catalog = new ShelfCatalog($user);
 
         return Inertia::render('Shelves/Show', [
             'shelf' => [
-                'id' => $shelf->hash_id,
-                'name' => ucfirst(str_replace('_', ' ', $shelf->name)),
-                'description' => $shelf->description,
-                'aggregate_count' => $shelf->aggregate_comics_count,
-                'parent' => $shelf->parent ? [
-                    'id' => $shelf->parent->hash_id,
-                    'name' => ucfirst(str_replace('_', ' ', $shelf->parent->name))
-                ] : null
+                ...collect($catalog->node($shelf))->except('children')->all(),
+                'parent' => $shelf->parent ? ['id' => $shelf->parent->hash_id, 'name' => $shelf->parent->label()] : null,
             ],
-            'children' => $shelf->children->map(fn($c) => [
-                'id' => $c->hash_id,
-                'name' => ucfirst(str_replace('_', ' ', $c->name)),
-                'description' => $c->description,
-                'cover_image' => $c->display_cover_image,
-                'comics_count' => $c->aggregate_comics_count,
-            ]),
-            'comics' => $comics->through(fn($c) => [
-                'id' => $c->hash_id,
-                'title' => $c->title,
-                'filename' => $c->filename,
-                'published_date' => $c->published_date ? $c->published_date->format('Y-m-d') : null,
-                'thumbnail' => $c->thumbnail,
-                'is_read' => Auth::check() ? $c->isReadBy(Auth::user()) : false,
-                'is_personal' => $c->is_personal,
-                'readers_count' => $c->readers_count,
-                'share_url' => $c->share_url,
-                'rating' => $c->rating,
-                'tags' => $c->tags,
-            ]),
+            'children' => collect($catalog->childrenOf($shelf))
+                ->map(fn($c) => [...$c, 'children' => count($c['children'])])->values(),
+            'comics' => $comics,
+            'sort' => $request->sort === 'oldest' ? 'oldest' : 'newest',
         ]);
     }
 
     public function adminIndex()
     {
-        $allShelves = Shelf::with(['user', 'parent'])->orderBy('name')->get();
+        $all = Shelf::with('user:id,name')->withCount('comics')->orderBy('name')->get();
+        $rows = [];
 
-        // Build a hierarchical list
-        $shelves = [];
-        $roots = $allShelves->whereNull('parent_id');
-
-        $flatten = function ($items, $prefix = '') use (&$flatten, &$shelves, $allShelves) {
-            foreach ($items as $item) {
-                $item->display_name = $prefix . ucfirst(str_replace('_', ' ', $item->name));
-                $shelves[] = $item;
-                $children = $allShelves->where('parent_id', $item->id);
-                if ($children->count() > 0) {
-                    $flatten($children, $prefix . '— ');
-                }
+        // Depth-first, so the page can indent children under their parent.
+        $walk = function ($parentId, int $depth) use (&$walk, &$rows, $all) {
+            foreach ($all->where('parent_id', $parentId) as $shelf) {
+                $rows[] = [
+                    ...$shelf->only('id', 'name', 'description', 'parent_id', 'is_hidden', 'is_common', 'comics_count'),
+                    'label' => $shelf->label(),
+                    'cover' => $shelf->cover_image ? '/shelves/' . $shelf->cover_image : null,
+                    'owner' => $shelf->user?->name,
+                    'depth' => $depth,
+                    'public_id' => $shelf->hash_id,
+                ];
+                $walk($shelf->id, $depth + 1);
             }
         };
+        $walk(null, 0);
 
-        $flatten($roots);
-
-        return Inertia::render('Admin/Shelves/Index', [
-            'shelves' => $shelves,
-        ]);
+        return Inertia::render('Admin/Shelves/Index', ['shelves' => $rows]);
     }
 
     public function store(Request $request)
@@ -144,7 +106,7 @@ class ShelfController extends Controller
 
         if ($request->hasFile('cover_image')) {
             $file = $request->file('cover_image');
-            $filename = time() . '_' . $file->getClientOriginalName();
+            $filename = $file->hashName();
             $file->move(public_path('shelves'), $filename);
             $shelf->update(['cover_image' => $filename]);
         }
@@ -163,9 +125,10 @@ class ShelfController extends Controller
             'cover_image' => 'nullable|image|max:2048',
         ]);
 
-        // Prevent self-parenting
-        if ($request->parent_id == $shelf->id) {
-            return back()->with('error', 'A shelf cannot be its own parent.');
+        // Filing a shelf under itself or its own descendant would make a loop that
+        // hangs every page that walks the tree.
+        if ($request->parent_id && in_array((int) $request->parent_id, [$shelf->id, ...$shelf->getDescendantIds()], true)) {
+            return back()->with('error', 'A shelf cannot be placed inside itself.');
         }
 
         $name = $request->name;
@@ -179,12 +142,12 @@ class ShelfController extends Controller
             'description' => $request->description,
             'parent_id' => $request->parent_id,
             'is_hidden' => $request->is_hidden,
-            'is_common' => $request->is_common,
+            'is_common' => $request->boolean('is_common', true),
         ]);
 
         if ($request->hasFile('cover_image')) {
             $file = $request->file('cover_image');
-            $filename = time() . '_' . $file->getClientOriginalName();
+            $filename = $file->hashName();
             $file->move(public_path('shelves'), $filename);
             $shelf->update(['cover_image' => $filename]);
         }

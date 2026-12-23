@@ -24,12 +24,18 @@ class User extends Authenticatable
         'password',
         'is_admin',
         'last_login_at',
+        'daily_goal_minutes',
     ];
+
+    public function isAdmin(): bool
+    {
+        return (bool) $this->is_admin || $this->hasRole('admin');
+    }
 
     public function readComics()
     {
         return $this->belongsToMany(Comic::class, 'comic_user')
-            ->withPivot('last_read_page')
+            ->withPivot('last_read_page', 'total_seconds_spent')
             ->withTimestamps();
     }
 
@@ -63,6 +69,8 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'is_admin' => 'boolean',
+            'daily_goal_minutes' => 'integer',
             'last_login_at' => 'datetime',
         ];
     }
