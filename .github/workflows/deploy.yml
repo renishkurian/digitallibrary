@@ -89,6 +89,8 @@ jobs:
       - name: Post-sync Laravel optimization
         run: |
           cd /var/www/html/balarama
+          sudo -u www-data php artisan config:clear
+          sudo -u www-data php artisan migrate --force --no-interaction
           sudo -u www-data php artisan cache:clear
           sudo -u www-data php artisan view:clear
           sudo -u www-data php artisan config:cache

@@ -76,6 +76,10 @@ class HomeController extends Controller
             : $query;
         $comic = $unread->inRandomOrder()->first() ?? $query->inRandomOrder()->first();
 
+        if ($request->is('api/*')) {
+            return response()->json(['id' => $comic?->hash_id]);
+        }
+
         return $comic
             ? redirect()->route('comics.show', $comic)
             : back()->with('error', 'There is nothing in the library yet.');

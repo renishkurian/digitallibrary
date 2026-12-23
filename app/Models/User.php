@@ -6,12 +6,13 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Laravel\Sanctum\HasApiTokens;
 use Spatie\Permission\Traits\HasRoles;
 
 class User extends Authenticatable
 {
     /** @use HasFactory<\Database\Factories\UserFactory> */
-    use HasFactory, Notifiable, HasRoles;
+    use HasApiTokens, HasFactory, Notifiable, HasRoles;
 
     /**
      * The attributes that are mass assignable.
@@ -26,6 +27,13 @@ class User extends Authenticatable
         'last_login_at',
         'daily_goal_minutes',
     ];
+
+    protected static function booted(): void
+    {
+        // A new password signs every app out, and a deleted account leaves no token behind.
+        static::updated(fn(User $user) => $user->wasChanged('password') ? $user->tokens()->delete() : null);
+        static::deleted(fn(User $user) => $user->tokens()->delete());
+    }
 
     public function isAdmin(): bool
     {
