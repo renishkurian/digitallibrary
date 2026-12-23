@@ -9,7 +9,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The shelf tree with comic counts and covers, resolved in two queries regardless of
+ * The shelf tree with comic counts and covers, resolved in a fixed number of queries regardless of
  * how many shelves exist (the per-shelf accessors this replaces ran hundreds).
  */
 class ShelfCatalog
@@ -59,7 +59,7 @@ class ShelfCatalog
     public function tree(): Collection
     {
         return $this->shelves
-            // A child whose parent is hidden from this user is not reachable either.
+            // Children are reached through their parent, so start from the top level.
             ->whereNull('parent_id')
             ->map(fn(Shelf $s) => $this->node($s))
             ->values();

@@ -95,18 +95,39 @@ class Shelf extends Model
             : null;
     }
 
+    /**
+     * Shelves an admin has hidden, plus everything nested inside them.
+     *
+     * @return array<int, int>
+     */
+    public static function hiddenIds(): array
+    {
+        $all = static::query()->toBase()->get(['id', 'parent_id', 'is_hidden']);
+        $children = $all->groupBy('parent_id');
+        $hidden = [];
+        $queue = $all->where('is_hidden', true)->pluck('id')->all();
+
+        while ($queue) {
+            $id = array_pop($queue);
+            if (!isset($hidden[$id])) {
+                $hidden[$id] = $id;
+                array_push($queue, ...($children->get($id)?->pluck('id')->all() ?? []));
+            }
+        }
+
+        return array_values($hidden);
+    }
+
+    /** Hidden shelves are left out for everyone; admins manage them in the admin area. */
     public function scopeVisible($query, $user = null)
     {
         $user = $user ?? auth()->user();
 
-        return $query->where(function ($q) use ($user) {
-            // Admins see everything
+        return $query->whereNotIn('shelves.id', static::hiddenIds())->where(function ($q) use ($user) {
+            // Admins see every other shelf, including private ones
             if ($user && $user->isAdmin()) {
                 return $q;
             }
-
-            // Normal visibility rules
-            $q->where('shelves.is_hidden', false);
 
             $q->where(function ($inner) use ($user) {
                 $inner->where('shelves.is_common', true);

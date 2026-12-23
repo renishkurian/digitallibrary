@@ -10,8 +10,10 @@ use App\Models\Comic;
 use App\Models\Shelf;
 use App\Models\Setting;
 use App\Jobs\ProcessComicAIJob;
+use App\Jobs\SuggestComicTitleJob;
 use App\Jobs\GenerateThumbnailJob;
 use App\Services\LoggingService;
+use App\Services\TitleFormatter;
 
 class SyncComics extends Command
 {
@@ -118,7 +120,7 @@ class SyncComics extends Command
             $absolutePath = $file->getRealPath();
             $relativePath = ltrim(str_replace($baseDir, '', $absolutePath), '/');
             $filename     = $file->getFilename();
-            $title        = $this->cleanTitle($file->getFilenameWithoutExtension());
+            $title        = TitleFormatter::format($filename)['title'];
 
             // Resolve shelf hierarchy (cached)
             $deepestShelfId = $this->resolveShelfHierarchy(
@@ -427,6 +429,8 @@ class SyncComics extends Command
         foreach ($this->toDispatchAI as $id) {
             $comic = Comic::find($id);
             if ($comic) {
+                // First, so the summary is written with the better title.
+                SuggestComicTitleJob::dispatchIfUnsure($comic);
                 ProcessComicAIJob::dispatch($comic);
             }
         }
@@ -521,11 +525,6 @@ class SyncComics extends Command
     // -----------------------------------------------------------------------
     // Utility
     // -----------------------------------------------------------------------
-
-    protected function cleanTitle(string $name): string
-    {
-        return trim(preg_replace('/\s+/', ' ', preg_replace('/[-_]/', ' ', $name)));
-    }
 
     /**
      * Print a warning that temporarily clears the progress bar so it stays tidy.

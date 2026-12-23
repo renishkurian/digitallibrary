@@ -9,7 +9,7 @@ import { cx, fmtDate, plural } from '@/lib/util';
 const MONTHS = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString('en-GB', { month: 'long' }));
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-export default function Calendar({ comics, month, year, today, magazines, currentShelfId }) {
+export default function Calendar({ comics, month, year, years, today, magazines, currentShelfId }) {
     const [day, setDay] = useState(null);
     useEffect(() => setDay(null), [month, year, currentShelfId]);
 
@@ -18,7 +18,7 @@ export default function Calendar({ comics, month, year, today, magazines, curren
         if (p.month < 1) { p.month = 12; p.year--; }
         if (p.month > 12) { p.month = 1; p.year++; }
         if (!p.shelf) delete p.shelf;
-        router.get(route('comics.calendar'), p, { preserveState: true, preserveScroll: true, only: ['comics', 'month', 'year', 'today', 'currentShelfId'] });
+        router.get(route('comics.calendar'), p, { preserveState: true, preserveScroll: true, only: ['comics', 'month', 'year', 'years', 'today', 'currentShelfId'] });
     };
 
     const byDay = useMemo(() => comics.reduce((m, c) => ({ ...m, [c.date]: [...(m[c.date] || []), c] }), {}), [comics]);
@@ -26,8 +26,6 @@ export default function Calendar({ comics, month, year, today, magazines, curren
     const count = new Date(year, month, 0).getDate();
     const ymd = (d) => `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     const shown = day ? byDay[day] || [] : comics;
-    const thisYear = Number(today.slice(0, 4));
-    const years = Array.from({ length: Math.max(thisYear + 1, year) - Math.min(1950, year) + 1 }, (_, i) => Math.max(thisYear + 1, year) - i);
 
     return (
         <>
@@ -43,7 +41,11 @@ export default function Calendar({ comics, month, year, today, magazines, curren
                     <div className="mb-3 flex items-center gap-1 sm:gap-2">
                         <button type="button" className="btn-icon" onClick={() => go({ month: month - 1 })} aria-label="Previous month"><ChevronLeft /></button>
                         <select className="field min-w-0 flex-1 font-semibold" aria-label="Month" value={month} onChange={(e) => go({ month: Number(e.target.value) })}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select>
-                        <select className="field w-[5.75rem] font-semibold" aria-label="Year" value={year} onChange={(e) => go({ year: Number(e.target.value) })}>{years.map((y) => <option key={y}>{y}</option>)}</select>
+                        <select className="field w-[5.75rem] font-semibold" aria-label="Year" value={year} onChange={(e) => go({ year: Number(e.target.value) })}>
+                            {/* Keeps the box showing the year on screen without offering it in the list. */}
+                            {!years.includes(year) && <option value={year} hidden>{year}</option>}
+                            {years.map((y) => <option key={y} value={y}>{y}</option>)}
+                        </select>
                         <button type="button" className="btn-icon" onClick={() => go({ month: month + 1 })} aria-label="Next month"><ChevronRight /></button>
                     </div>
                     <div className="grid grid-cols-7 gap-1 sm:gap-1.5">

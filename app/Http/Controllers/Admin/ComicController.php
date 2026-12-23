@@ -4,12 +4,14 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\ProcessComicAIJob;
+use App\Jobs\SuggestComicTitleJob;
 use App\Jobs\SyncComicsJob;
 use App\Models\Category;
 use App\Models\Comic;
 use App\Models\Setting;
 use App\Models\Shelf;
 use App\Models\User;
+use App\Services\TitleFormatter;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
@@ -293,7 +295,7 @@ class ComicController extends Controller
         @chmod("$baseDir/$filename", 0664);
 
         $comic = Comic::create([
-            'title' => trim(preg_replace('/[-_\s]+/', ' ', $stem)),
+            'title' => TitleFormatter::format($data['filename'])['title'],
             'filename' => $filename,
             'path' => $filename,
             'file_size' => $data['size'],
@@ -305,6 +307,8 @@ class ComicController extends Controller
         ]);
         $comic->shelves()->sync($data['shelf_ids'] ?? []);
         $hasCover = $comic->generateThumbnail();
+
+        SuggestComicTitleJob::dispatchIfUnsure($comic);
 
         if (Setting::get('ai_enabled') === '1' && $request->boolean('generate_ai')) {
             ProcessComicAIJob::dispatch($comic, Auth::id());
@@ -532,7 +536,7 @@ class ComicController extends Controller
                 }
             }
 
-            $newTitle = $request->boolean('update_title') ? pathinfo($newFilename, PATHINFO_FILENAME) : $comic->title;
+            $newTitle = $request->boolean('update_title') ? TitleFormatter::format($newFilename)['title'] : $comic->title;
             $publishedDate = Comic::parseDateFromFilename($newFilename)
                 ?? Comic::parseDateFromFilename($newTitle)
                 ?? $comic->published_date;

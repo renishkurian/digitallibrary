@@ -20,9 +20,9 @@ export default function Index({ shelves }) {
                         <li key={s.id} className="flex items-center gap-1 pr-1 hover:bg-sunk">
                             <button type="button" onClick={() => setEditing(s)} className="flex min-h-14 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 py-2 text-left" style={{ paddingLeft: `${1 + (q ? 0 : Math.min(s.depth, 4)) * 1.25}rem` }}>
                                 <span className="font-semibold">{s.label}</span><span className="text-[15px] text-muted">{plural(s.comics_count, 'comic')}</span>
-                                {s.is_hidden && <Tag>Hidden</Tag>}{!s.is_common && <Tag>{s.owner ? `Only ${s.owner}` : 'Private'}</Tag>}
+                                {s.concealed && <Tag>{s.is_hidden ? 'Hidden' : 'Hidden by parent'}</Tag>}{!s.is_common && <Tag>{s.owner ? `Only ${s.owner}` : 'Private'}</Tag>}
                             </button>
-                            <Link href={route('shelves.show', s.public_id)} className="btn-icon" aria-label={`Open ${s.label}`}><ExternalLink size={18} /></Link>
+                            <Link href={s.concealed ? route('admin.comics.index', { shelf: s.id }) : route('shelves.show', s.public_id)} className="btn-icon" aria-label={`Open ${s.label}`}><ExternalLink size={18} /></Link>
                         </li>
                     ))}
                 </ul>
@@ -59,7 +59,7 @@ function ShelfForm({ shelf, shelves, onDone }) {
             <Field label="Cover" hint="Leave empty to use the newest issue" error={errors.cover_image}>{(a) => <input {...a} type="file" accept="image/*" className="field" onChange={(e) => setData('cover_image', e.target.files[0] ?? null)} />}</Field>
             <div>
                 <Toggle label="Visible to everyone" hint="Off: only the owner sees it" checked={data.is_common} onChange={(v) => setData('is_common', v)} />
-                <Toggle label="Hidden" hint="Hides the shelf and what is only on it" checked={data.is_hidden} onChange={(v) => setData('is_hidden', v)} />
+                <Toggle label="Hidden" hint="Nobody sees this shelf, the shelves inside it, or comics that are only there" checked={data.is_hidden} onChange={(v) => setData('is_hidden', v)} />
             </div>
             <div className="flex gap-2">
                 {shelf && <button type="button" className="btn btn-plain text-accent" onClick={destroy}><Trash2 size={18} />Delete</button>}

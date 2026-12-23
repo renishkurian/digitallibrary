@@ -51,7 +51,6 @@ export default function Index({ comics, filters, facets, shelves, categories }) 
         filters.date_to && ['date_to', `Before ${fmtDate(filters.date_to)}`],
         filters.personal && ['personal', 'My uploads'],
         filters.shared && ['shared', 'Shared with me'],
-        filters.hidden && ['hidden', 'Hidden'],
     ].filter(Boolean);
 
     return (
@@ -95,7 +94,7 @@ export default function Index({ comics, filters, facets, shelves, categories }) 
 
 function Filters({ filters, facets, shelves, categories, user, onApply, onClear }) {
     const [f, setF] = useState(() => Object.fromEntries(
-        ['shelf', 'category', 'series', 'publisher', 'language', 'rating_min', 'rating_max', 'year_from', 'year_to', 'date_from', 'date_to', 'personal', 'shared', 'hidden'].map((k) => [k, filters[k] || '']),
+        ['shelf', 'category', 'series', 'publisher', 'language', 'rating_min', 'rating_max', 'year_from', 'year_to', 'date_from', 'date_to', 'personal', 'shared'].map((k) => [k, filters[k] || '']),
     ));
     const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
     const pick = (label, k, options) => options.length > 0 && (
@@ -120,7 +119,6 @@ function Filters({ filters, facets, shelves, categories, user, onApply, onClear 
                 <div>
                     <Toggle label="Only my uploads" checked={!!f.personal} onChange={(v) => setF({ ...f, personal: v ? 1 : '' })} />
                     <Toggle label="Only shared with me" checked={!!f.shared} onChange={(v) => setF({ ...f, shared: v ? 1 : '' })} />
-                    {user.is_admin && <Toggle label="Only hidden comics" checked={!!f.hidden} onChange={(v) => setF({ ...f, hidden: v ? 1 : '' })} />}
                 </div>
             )}
             <div className="sticky -bottom-4 -mx-4 flex gap-2 border-t border-line bg-surface p-4 sm:-bottom-5 sm:-mx-5 sm:px-5">

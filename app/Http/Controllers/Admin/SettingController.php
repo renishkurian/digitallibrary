@@ -19,6 +19,10 @@ class SettingController extends Controller
             // Never send the stored key to the browser, only whether one exists.
             'ai_api_key' => Setting::get('ai_api_key', '') ? '********' : '',
             'ai_model' => Setting::get('ai_model', 'gpt-4o'),
+            'ai_fallback_enabled' => Setting::get('ai_fallback_enabled', '0'),
+            'ai_fallback_base_url' => Setting::get('ai_fallback_base_url', '') ?: 'http://127.0.0.1:20128/v1',
+            'ai_fallback_api_key' => Setting::get('ai_fallback_api_key', '') ? '********' : '',
+            'ai_fallback_model' => Setting::get('ai_fallback_model', '') ?: 'auto',
             'registration_open' => Setting::get('registration_open', '1'),
         ];
 
@@ -35,11 +39,20 @@ class SettingController extends Controller
             'ai_base_url' => 'nullable|url',
             'ai_api_key' => 'nullable|string',
             'ai_model' => 'nullable|string',
+            'ai_fallback_enabled' => 'nullable|in:0,1',
+            'ai_fallback_base_url' => 'nullable|url',
+            'ai_fallback_api_key' => 'nullable|string',
+            'ai_fallback_model' => 'nullable|string',
             'registration_open' => 'nullable|in:0,1',
         ]);
 
         if ($request->filled('registration_open')) {
             Setting::set('registration_open', $request->registration_open);
+        }
+
+        // A key belongs to one provider: never send the old one to a new address.
+        if ($request->ai_provider !== Setting::get('ai_provider', 'openai')) {
+            Setting::set('ai_api_key', '');
         }
 
         Setting::set('ai_enabled', $request->ai_enabled);
@@ -53,6 +66,15 @@ class SettingController extends Controller
 
         Setting::set('ai_model', $request->ai_model ?? '');
 
+        if ($request->filled('ai_fallback_enabled')) {
+            Setting::set('ai_fallback_enabled', $request->ai_fallback_enabled);
+            Setting::set('ai_fallback_base_url', $request->ai_fallback_base_url ?? '');
+            Setting::set('ai_fallback_model', $request->ai_fallback_model ?? '');
+            if ($request->filled('ai_fallback_api_key') && $request->ai_fallback_api_key !== '********') {
+                Setting::set('ai_fallback_api_key', $request->ai_fallback_api_key);
+            }
+        }
+
         return redirect()->back()->with('success', 'Settings updated successfully.');
     }
 
@@ -63,11 +85,16 @@ class SettingController extends Controller
             'ai_base_url' => 'nullable|url',
             'ai_api_key' => 'nullable|string',
             'ai_model' => 'required|string',
+            'fallback' => 'nullable|boolean',
         ]);
 
         $apiKey = (string) ($request->input('ai_api_key') ?? '');
         if ($apiKey === '********' || $apiKey === '') {
-            $apiKey = (string) Setting::get('ai_api_key', '');
+            $apiKey = match (true) {
+                $request->boolean('fallback') => (string) Setting::get('ai_fallback_api_key', ''),
+                $request->ai_provider === Setting::get('ai_provider', 'openai') => (string) Setting::get('ai_api_key', ''),
+                default => '',
+            };
         }
 
         $result = $aiService->testConnection(

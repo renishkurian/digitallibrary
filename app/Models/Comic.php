@@ -158,9 +158,23 @@ class Comic extends Model
         return $this->belongsToMany(\Spatie\Permission\Models\Role::class, 'comic_role_access', 'comic_id', 'role_id')->withTimestamps();
     }
 
+    /**
+     * What the reading pages may list. Anything an admin has hidden is left out for
+     * everyone, admins, owners and people it was shared with included.
+     */
     public function scopeVisible($query, $user = null)
     {
         $user = $user ?? auth()->user();
+        $hiddenShelves = Shelf::hiddenIds();
+
+        $query->where('comics.is_hidden', false);
+        if ($hiddenShelves) {
+            // On a hidden shelf, unless it is also on a public shelf that is not hidden.
+            $query->where(fn($q) => $q
+                ->whereDoesntHave('shelves', fn($s) => $s->whereIn('shelves.id', $hiddenShelves))
+                ->orWhereHas('shelves', fn($s) => $s->whereNotIn('shelves.id', $hiddenShelves)
+                    ->where('shelves.is_common', true)));
+        }
 
         if ($user && $user->isAdmin()) {
             return $query;
@@ -169,11 +183,10 @@ class Comic extends Model
         return $query->where(function ($q) use ($user) {
             // Standard visibility
             $q->where(function ($sq) use ($user) {
-                $sq->where('comics.is_hidden', false)
-                    ->where('comics.is_personal', false)
+                $sq->where('comics.is_personal', false)
                     ->where('comics.is_approved', true);
 
-                // Shelf privacy: Must not be ONLY in hidden shelves
+                // Shelf privacy: must not be only on other people's private shelves
                 $sq->where(function ($ssq) use ($user) {
                     $ssq->whereDoesntHave('shelves')
                         ->orWhereHas('shelves', function ($sssq) use ($user) {
@@ -230,12 +243,11 @@ class Comic extends Model
     public function scopeStorefront($query, $user = null)
     {
         return $query->visible($user)
-            ->where('comics.is_hidden', false)
             ->where('comics.is_approved', true)
-            ->whereDoesntHave('shelves', fn($q) => $q->where('shelves.is_hidden', true)
-                ->orWhereHas('parent', fn($p) => $p->where('is_hidden', true)));
+            ->whereDoesntHave('shelves', fn($q) => $q->whereIn('shelves.id', Shelf::hiddenIds()));
     }
 
+    /** May this person open the comic? Admins can open hidden ones from the admin area. */
     public function isVisibleTo(?User $user): bool
     {
         if ($user && $user->isAdmin()) {
@@ -506,6 +518,8 @@ class Comic extends Model
         // Clean up string: replace underscores, dashes, dots, and COMMAS with spaces
         $clean = preg_replace('/[._\/,\-]/', ' ', $string);
         $clean = preg_replace('/\s+/', ' ', $clean);
+        // "13th november 2021"
+        $clean = preg_replace('/\b(\d{1,2})(?:st|nd|rd|th)\b/i', '$1', $clean);
         $clean = trim($clean);
 
         // 1. Full matches with month names (using word boundaries to avoid partial matches)

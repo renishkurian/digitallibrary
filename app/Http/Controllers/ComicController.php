@@ -20,7 +20,7 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 class ComicController extends Controller
 {
     private const FILTERS = [
-        'q', 'status', 'shelf', 'category', 'personal', 'shared', 'hidden', 'date_from', 'date_to',
+        'q', 'status', 'shelf', 'category', 'personal', 'shared', 'date_from', 'date_to',
         'series', 'publisher', 'language', 'rating_min', 'rating_max', 'year_from', 'year_to', 'sort',
     ];
 
@@ -121,9 +121,6 @@ class ComicController extends Controller
         if ($request->filled('shared')) {
             $query->whereHas('sharedWith', fn($q) => $q->where('users.id', $user->id));
         }
-        if ($request->filled('hidden')) {
-            $query->where('comics.is_hidden', true);
-        }
 
         // Comics filed on one of your private shelves stay out of the general listing.
         if (!$viewingOwnShelf && !$request->filled('personal') && !$request->filled('q') && !$request->filled('status')) {
@@ -198,6 +195,11 @@ class ComicController extends Controller
             $query->whereHas('shelves', fn($q) => $q->whereIn('shelves.id', $ids));
         }
 
+        // Only years that have an issue this visitor can open, newest first.
+        $years = (clone $query)->whereBetween('comics.published_date', ['1800-01-01', '2200-12-31'])
+            ->selectRaw('DISTINCT SUBSTR(comics.published_date, 1, 4) AS issue_year')
+            ->orderByDesc('issue_year')->toBase()->pluck('issue_year')->map(fn($y) => (int) $y);
+
         return Inertia::render('Comics/Calendar', [
             'comics' => $query->withCard($user)
                 ->whereBetween('published_date', [$start->toDateString(), $start->copy()->endOfMonth()->toDateString()])
@@ -205,8 +207,9 @@ class ComicController extends Controller
                 ->get()->map->toCard(),
             'month' => $start->month,
             'year' => $start->year,
+            'years' => $years,
             'today' => now()->toDateString(),
-            'magazines' => fn() => Shelf::visible($user)->whereNull('parent_id')->whereHas('comics')
+            'magazines' => fn() => Shelf::visible($user)->whereNull('parent_id')->whereHas('comics', fn($q) => $q->visible($user))
                 ->orderBy('name')->get()->map(fn($s) => ['id' => $s->hash_id, 'name' => $s->label()]),
             'currentShelfId' => $shelf?->hash_id,
         ]);

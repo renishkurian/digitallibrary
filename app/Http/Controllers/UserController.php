@@ -93,6 +93,9 @@ class UserController extends Controller
         $read = $user->readComics()->with('shelves:id,name')
             ->orderByDesc('comic_user.updated_at')->get();
 
+        // Totals count everything; titles and shelf names leave out what is hidden now.
+        $listed = $read->whereIn('id', Comic::visible($user)->whereKey($read->modelKeys())->pluck('comics.id'));
+
         $finished = $read->filter(fn($c) => Comic::progressFor($c->pivot, $c->pages_count)['finished']);
 
         return Inertia::render('Users/ReadingStats', [
@@ -105,13 +108,13 @@ class UserController extends Controller
                 'finished' => $finished->count(),
                 'pages' => (int) $read->sum(fn($c) => $c->pivot->last_read_page),
             ],
-            'shelves' => $read->groupBy(fn($c) => $c->shelves->first()?->label() ?? 'Unfiled')
+            'shelves' => $listed->groupBy(fn($c) => $c->shelves->first()?->label() ?? 'Unfiled')
                 ->map(fn($group, $name) => [
                     'name' => $name,
                     'seconds' => (int) $group->sum('pivot.total_seconds_spent'),
                     'count' => $group->count(),
                 ])->sortByDesc('seconds')->take(6)->values(),
-            'history' => $read->take(30)->map(fn($c) => [
+            'history' => $listed->take(30)->map(fn($c) => [
                 'id' => $c->hash_id,
                 'title' => $c->title,
                 'date' => $c->published_date?->format('Y-m-d'),

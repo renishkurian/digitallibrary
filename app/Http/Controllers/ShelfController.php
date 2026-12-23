@@ -58,13 +58,16 @@ class ShelfController extends Controller
     {
         $all = Shelf::with('user:id,name')->withCount('comics')->orderBy('name')->get();
         $rows = [];
+        $concealed = array_flip(Shelf::hiddenIds());
 
         // Depth-first, so the page can indent children under their parent.
-        $walk = function ($parentId, int $depth) use (&$walk, &$rows, $all) {
+        $walk = function ($parentId, int $depth) use (&$walk, &$rows, $all, $concealed) {
             foreach ($all->where('parent_id', $parentId) as $shelf) {
                 $rows[] = [
                     ...$shelf->only('id', 'name', 'description', 'parent_id', 'is_hidden', 'is_common', 'comics_count'),
                     'label' => $shelf->label(),
+                    // Hidden itself, or inside a shelf that is.
+                    'concealed' => isset($concealed[$shelf->id]),
                     'cover' => $shelf->cover_image ? '/shelves/' . $shelf->cover_image : null,
                     'owner' => $shelf->user?->name,
                     'depth' => $depth,

@@ -12,6 +12,8 @@ class AIService
 {
     private const OLLAMA_DEFAULT_URL = 'http://127.0.0.1:11434/v1';
 
+    private const OMNIROUTE_DEFAULT_URL = 'http://127.0.0.1:20128/v1';
+
     /**
      * Generate metadata for a comic based on its extracted text.
      *
@@ -21,29 +23,15 @@ class AIService
      */
     public function generateMetadata(string $text, ?int $userId = null, ?array $context = null): ?array
     {
-        $provider = (string) Setting::get('ai_provider', 'openai');
-        $apiKey = (string) Setting::get('ai_api_key', '');
-        $model = (string) Setting::get('ai_model', 'gpt-4o');
-        $baseUrl = (string) Setting::get('ai_base_url', '');
+        $prompt = function (bool $isLocal) use ($text, $context) {
+            // Cut on a character boundary: half a Malayalam letter cannot be sent as JSON.
+            $body = mb_strcut($text, 0, $isLocal ? 3500 : 8000, 'UTF-8');
 
-        if (!$this->providerConfigured($provider, $apiKey, $baseUrl)) {
-            Log::error("AIService: API key is not configured.");
-            return null;
-        }
+            if (($context['used_title_fallback'] ?? false) || strlen(trim($body)) < 80) {
+                $body = $this->buildTitleFallbackContext($context ?? [], $body);
+            }
 
-        $isLocal = $this->usesLocalLlm($provider, $baseUrl);
-        $textLimit = $isLocal ? 3500 : 8000;
-        $startedAt = microtime(true);
-
-        $this->logProviderSelection('auto-tag', $provider, $model, $baseUrl);
-
-        $promptBody = substr($text, 0, $textLimit);
-
-        if (($context['used_title_fallback'] ?? false) || strlen(trim($promptBody)) < 80) {
-            $promptBody = $this->buildTitleFallbackContext($context ?? [], $promptBody);
-        }
-
-        $prompt = "You are a professional comic book and manga reviewer. Based on the following extracted text from the beginning of a comic book, please provide:
+            return "You are a professional comic book and manga reviewer. Based on the following extracted text from the beginning of a comic book, please provide:
 1. A concise, engaging summary (2-3 sentences max).
 2. A maturity/quality rating out of 5.0 (just the number).
 3. A list of 3-5 relevant genre tags (e.g., Action, Sci-Fi, Fantasy, Slice of Life).
@@ -56,130 +44,190 @@ Return your response EXCLUSIVELY in the following JSON format, with no markdown 
 }
 
 Extracted Text:
-" . $promptBody;
+" . $body;
+        };
 
-        try {
-            if ($provider === 'openai' || $provider === 'custom') {
-                $url = $baseUrl ?: 'https://api.openai.com/v1';
-                $payload = [
-                    'model' => $model,
-                    'messages' => [
-                        ['role' => 'system', 'content' => 'You are a helpful assistant that only responds in valid JSON.'],
-                        ['role' => 'user', 'content' => $prompt],
-                    ],
-                ];
+        return $this->ask('auto-tag', $prompt, fn(string $content) => $this->decodeJsonResponse($content, 'auto-tag'), $userId);
+    }
 
-                if (!$this->isLocalOllamaUrl($url)) {
-                    $payload['response_format'] = ['type' => 'json_object'];
-                } else {
-                    $payload['stream'] = false;
-                    $payload['options'] = $this->ollamaGenerationOptions();
-                }
+    /**
+     * A readable title for a file name the naming rules could not read, or null.
+     */
+    public function suggestTitle(string $filename, ?int $userId = null): ?string
+    {
+        $prompt = fn() => "Write a clean library title for a magazine, comic or book from its PDF file name.
+Rules: fix capitals and obvious spelling mistakes. Remove download-site names, scanner tags and stray codes. Keep the language and script of the name. Write a date as \"Balarama 21 November 2026\". Never add a number, date, author or fact that is not in the file name.
 
-                $timeout = $this->isLocalOllamaUrl($url) ? 540 : 60;
-                $response = $this->chatCompletions($url, $apiKey ?: null, $payload, $timeout);
+Return ONLY this JSON: {\"title\": \"...\"}
 
-                if ($response->successful()) {
-                    $content = $response->json('choices.0.message.content');
-                    $tokens = $response->json('usage.total_tokens') ?? 0;
+File name: " . $filename;
 
-                    $this->logUsage('auto-tag', $provider, $model, $prompt, $content, $tokens, $userId);
-                    $this->logProviderResponse('auto-tag', $provider, $model, $baseUrl, $startedAt, $tokens);
+        return $this->ask('suggest-title', $prompt, function (string $content) use ($filename) {
+            $title = preg_match('/\{.*\}/s', $content, $m) ? (json_decode($m[0], true)['title'] ?? null) : null;
+            $title = is_string($title) ? trim(preg_replace('/\s+/u', ' ', $title) ?? '') : '';
 
-                    return $this->decodeJsonResponse($content, 'auto-tag');
-                }
-
-                Log::error("AIService OpenAI/Custom Error: " . $response->body());
-                return null;
-            } elseif ($provider === 'ollama') {
-                $url = $baseUrl ?: self::OLLAMA_DEFAULT_URL;
-                $response = $this->chatCompletions($url, null, [
-                    'model' => $model,
-                    'messages' => [
-                        ['role' => 'system', 'content' => 'You are a helpful assistant that only responds in valid JSON.'],
-                        ['role' => 'user', 'content' => $prompt],
-                    ],
-                    'stream' => false,
-                    'options' => $this->ollamaGenerationOptions(),
-                ], 540);
-
-                if ($response->successful()) {
-                    $content = $response->json('choices.0.message.content');
-                    $tokens = $response->json('usage.total_tokens')
-                        ?? $response->json('prompt_eval_count', 0) + $response->json('eval_count', 0);
-
-                    $this->logUsage('auto-tag', $provider, $model, $prompt, $content, $tokens, $userId);
-                    $this->logProviderResponse('auto-tag', $provider, $model, $baseUrl, $startedAt, $tokens);
-
-                    return $this->decodeJsonResponse($content, 'auto-tag');
-                }
-
-                Log::error("AIService Ollama Error: " . $response->body());
-                return null;
-            } elseif ($provider === 'anthropic') {
-                $url = $baseUrl ?: 'https://api.anthropic.com/v1';
-                $response = Http::withHeaders([
-                    'x-api-key' => $apiKey,
-                    'anthropic-version' => '2023-06-01',
-                    'content-type' => 'application/json',
-                ])
-                    ->timeout(60)
-                    ->post(rtrim($url, '/') . '/messages', [
-                        'model' => $model ?: 'claude-3-haiku-20240307',
-                        'max_tokens' => 1024,
-                        'messages' => [
-                            ['role' => 'user', 'content' => $prompt]
-                        ]
-                    ]);
-
-                if ($response->successful()) {
-                    $content = $response->json('content.0.text');
-                    $inputTokens = $response->json('usage.input_tokens') ?? 0;
-                    $outputTokens = $response->json('usage.output_tokens') ?? 0;
-
-                    $this->logUsage('auto-tag', $provider, $model, $prompt, $content, $inputTokens + $outputTokens, $userId);
-
-                    return json_decode($content, true);
-                }
-
-                Log::error("AIService Anthropic Error: " . $response->body());
-                return null;
-            } elseif ($provider === 'gemini') {
-                $url = $baseUrl ?: 'https://generativelanguage.googleapis.com/v1beta';
-                $response = Http::timeout(60)
-                    ->post(rtrim($url, '/') . "/models/{$model}:generateContent?key={$apiKey}", [
-                        'contents' => [
-                            ['parts' => [['text' => $prompt]]]
-                        ],
-                        'generationConfig' => [
-                            'responseMimeType' => 'application/json'
-                        ]
-                    ]);
-
-                if ($response->successful()) {
-                    $content = $response->json('candidates.0.content.parts.0.text');
-                    $tokens = $response->json('usageMetadata.totalTokenCount') ?? 0;
-
-                    $this->logUsage('auto-tag', $provider, $model, $prompt, $content, $tokens, $userId);
-
-                    return $this->decodeJsonResponse($content, 'auto-tag');
-                }
-
-                Log::error("AIService Gemini Error: " . $response->body());
+            if ($title === '' || mb_strlen($title) > 200 || !preg_match('/\p{L}{2}/u', $title)) {
                 return null;
             }
-        } catch (\Exception $e) {
-            Log::error("AIService Exception: " . $e->getMessage());
+
+            // A made-up issue number or date is worse than an untidy title.
+            preg_match_all('/\d+/', $filename, $known);
+            preg_match_all('/\d+/', $title, $used);
+            $invented = array_diff(array_map('intval', $used[0]), array_map('intval', $known[0]));
+
+            return $invented ? null : $title;
+        }, $userId);
+    }
+
+    /**
+     * The configured provider, then the fallback. Providers missing a key are left out.
+     *
+     * @return list<array{provider: string, key: string, model: string, base_url: string}>
+     */
+    public function targets(): array
+    {
+        $targets = [[
+            'provider' => (string) Setting::get('ai_provider', 'openai'),
+            'key' => (string) Setting::get('ai_api_key', ''),
+            'model' => (string) Setting::get('ai_model', 'gpt-4o'),
+            'base_url' => (string) Setting::get('ai_base_url', ''),
+        ]];
+
+        if (Setting::get('ai_fallback_enabled', '0') === '1' && $targets[0]['provider'] !== 'omniroute') {
+            $targets[] = [
+                'provider' => 'omniroute',
+                'key' => (string) Setting::get('ai_fallback_api_key', ''),
+                'model' => (string) Setting::get('ai_fallback_model', '') ?: 'auto',
+                'base_url' => (string) Setting::get('ai_fallback_base_url', ''),
+            ];
+        }
+
+        return array_values(array_filter(
+            $targets,
+            fn($t) => $this->providerConfigured($t['provider'], $t['key'], $t['base_url'])
+        ));
+    }
+
+    /**
+     * Ask each provider in turn until one gives an answer that $parse accepts.
+     *
+     * @param callable(bool): string $prompt receives whether the model is a small local one
+     * @param callable(string): mixed $parse returns null to reject the answer
+     */
+    private function ask(string $action, callable $prompt, callable $parse, ?int $userId): mixed
+    {
+        $targets = $this->targets();
+        if (!$targets) {
+            Log::error('AIService: API key is not configured.');
+        }
+
+        foreach ($targets as $target) {
+            ['provider' => $provider, 'model' => $model, 'base_url' => $baseUrl] = $target;
+            $startedAt = microtime(true);
+
+            try {
+                $text = $prompt($this->usesLocalLlm($provider, $baseUrl));
+                $this->logProviderSelection($action, $provider, $model, $baseUrl);
+                $response = $this->send($target, $text);
+
+                if (!$response->successful()) {
+                    Log::error("AIService [$action]: $provider returned HTTP {$response->status()}", ['body' => mb_strcut($response->body(), 0, 500, 'UTF-8')]);
+                    continue;
+                }
+
+                $content = (string) $response->json($this->contentPath($provider));
+                $tokens = $this->tokensUsed($response);
+                $this->logUsage($action, $provider, $model, $text, $content, $tokens, $userId);
+                $this->logProviderResponse($action, $provider, $model, $baseUrl, $startedAt, $tokens);
+
+                $answer = $parse($content);
+                if ($answer !== null) {
+                    return $answer;
+                }
+                Log::warning("AIService [$action]: $provider gave an unusable answer");
+            } catch (\Exception $e) {
+                Log::error("AIService [$action]: $provider failed: " . $e->getMessage());
+            }
         }
 
         return null;
+    }
+
+    /** @param array{provider: string, key: string, model: string, base_url: string} $target */
+    private function send(array $target, string $prompt, bool $test = false)
+    {
+        ['provider' => $provider, 'key' => $key, 'model' => $model] = $target;
+        $url = $this->resolveBaseUrl($provider, $target['base_url']);
+
+        if ($provider === 'anthropic') {
+            return Http::withHeaders(['x-api-key' => $key, 'anthropic-version' => '2023-06-01'])
+                ->timeout(60)
+                ->post("$url/messages", [
+                    'model' => $model,
+                    'max_tokens' => $test ? 16 : 1024,
+                    'messages' => [['role' => 'user', 'content' => $prompt]],
+                ]);
+        }
+
+        if ($provider === 'gemini') {
+            // In a header, not the address: failed addresses end up in the log.
+            return Http::withHeaders(['x-goog-api-key' => $key])
+                ->timeout(60)
+                ->post("$url/models/{$model}:generateContent", [
+                    'contents' => [['parts' => [['text' => $prompt]]]],
+                    ...($test ? [] : ['generationConfig' => ['responseMimeType' => 'application/json']]),
+                ]);
+        }
+
+        if (!in_array($provider, ['openai', 'custom', 'ollama', 'omniroute'], true)) {
+            throw new \InvalidArgumentException('Unsupported AI provider.');
+        }
+
+        $isLocal = $this->usesLocalLlm($provider, $target['base_url']);
+        $payload = [
+            'model' => $model,
+            'messages' => [
+                ...($test ? [] : [['role' => 'system', 'content' => 'You are a helpful assistant that only responds in valid JSON.']]),
+                ['role' => 'user', 'content' => $prompt],
+            ],
+            'stream' => false,
+        ];
+
+        if (!$test && $isLocal) {
+            $payload['options'] = $this->ollamaGenerationOptions();
+        } elseif (!$test && $provider !== 'omniroute') {
+            // OmniRoute may pick a model that rejects this option.
+            $payload['response_format'] = ['type' => 'json_object'];
+        }
+
+        // Together with a 90 second fallback this stays under the job's 600 seconds.
+        $timeout = $isLocal ? ($test ? 180 : 480) : ($provider === 'omniroute' ? 90 : 60);
+
+        return $this->chatCompletions($url, $provider === 'ollama' ? null : $key, $payload, $timeout);
+    }
+
+    private function contentPath(string $provider): string
+    {
+        return match ($provider) {
+            'anthropic' => 'content.0.text',
+            'gemini' => 'candidates.0.content.parts.0.text',
+            default => 'choices.0.message.content',
+        };
+    }
+
+    private function tokensUsed($response): int
+    {
+        return (int) ($response->json('usage.total_tokens')
+            ?? $response->json('usageMetadata.totalTokenCount')
+            ?? ($response->json('usage.input_tokens', 0) + $response->json('usage.output_tokens', 0)));
     }
 
     public function providerConfigured(string $provider, ?string $apiKey, string $baseUrl = ''): bool
     {
         $apiKey = $apiKey ?? '';
 
-        return $provider === 'ollama'
+        // OmniRoute can be run without a key, so let it answer for itself.
+        return in_array($provider, ['ollama', 'omniroute'], true)
             || $this->isLocalOllamaUrl($baseUrl)
             || $apiKey !== '';
     }
@@ -294,72 +342,11 @@ Extracted Text:
         $this->logProviderSelection('test-connection', $provider, $model, $baseUrl);
 
         try {
-            if ($provider === 'openai' || $provider === 'custom') {
-                $url = $this->resolveBaseUrl($provider, $baseUrl);
-                $timeout = $this->isLocalOllamaUrl($url) ? 180 : 60;
-                $response = $this->chatCompletions($url, $apiKey ?: null, [
-                    'model' => $model,
-                    'messages' => [
-                        ['role' => 'user', 'content' => $prompt],
-                    ],
-                    'max_tokens' => 16,
-                    'stream' => false,
-                ], $timeout);
+            $response = $this->send(['provider' => $provider, 'key' => $apiKey, 'model' => $model, 'base_url' => $baseUrl], $prompt, test: true);
+            $result = $this->buildTestResult($response, $startedAt, $this->contentPath($provider));
+            $this->logTestConnectionResult($provider, $model, $baseUrl, $result);
 
-                $result = $this->buildTestResult($response, $startedAt, 'choices.0.message.content');
-                $this->logTestConnectionResult($provider, $model, $baseUrl, $result);
-
-                return $result;
-            }
-
-            if ($provider === 'ollama') {
-                $url = $this->resolveBaseUrl($provider, $baseUrl);
-                $response = $this->chatCompletions($url, null, [
-                    'model' => $model,
-                    'messages' => [
-                        ['role' => 'user', 'content' => $prompt],
-                    ],
-                    'stream' => false,
-                ], 180);
-
-                $result = $this->buildTestResult($response, $startedAt, 'choices.0.message.content');
-                $this->logTestConnectionResult($provider, $model, $baseUrl, $result);
-
-                return $result;
-            }
-
-            if ($provider === 'anthropic') {
-                $url = $this->resolveBaseUrl($provider, $baseUrl);
-                $response = Http::withHeaders([
-                    'x-api-key' => $apiKey,
-                    'anthropic-version' => '2023-06-01',
-                    'content-type' => 'application/json',
-                ])
-                    ->timeout(60)
-                    ->post(rtrim($url, '/') . '/messages', [
-                        'model' => $model ?: 'claude-3-haiku-20240307',
-                        'max_tokens' => 16,
-                        'messages' => [
-                            ['role' => 'user', 'content' => $prompt],
-                        ],
-                    ]);
-
-                return $this->buildTestResult($response, $startedAt, 'content.0.text');
-            }
-
-            if ($provider === 'gemini') {
-                $url = $this->resolveBaseUrl($provider, $baseUrl);
-                $response = Http::timeout(60)
-                    ->post(rtrim($url, '/') . "/models/{$model}:generateContent?key={$apiKey}", [
-                        'contents' => [
-                            ['parts' => [['text' => $prompt]]],
-                        ],
-                    ]);
-
-                return $this->buildTestResult($response, $startedAt, 'candidates.0.content.parts.0.text');
-            }
-
-            return ['success' => false, 'message' => 'Unsupported AI provider.'];
+            return $result;
         } catch (\Exception $e) {
             Log::error('AIService testConnection Exception: ' . $e->getMessage());
 
@@ -378,6 +365,7 @@ Extracted Text:
 
         return match ($provider) {
             'ollama' => self::OLLAMA_DEFAULT_URL,
+            'omniroute' => self::OMNIROUTE_DEFAULT_URL,
             'anthropic' => 'https://api.anthropic.com/v1',
             'gemini' => 'https://generativelanguage.googleapis.com/v1beta',
             default => 'https://api.openai.com/v1',
