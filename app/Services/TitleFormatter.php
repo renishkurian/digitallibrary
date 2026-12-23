@@ -73,6 +73,10 @@ class TitleFormatter
         // "A Queen_s Necklace" lost its apostrophe to the file system.
         $name = preg_replace('/(?<=\p{L})_s(?=[\s_]|$)/u', "'s", $name) ?? $name;
         $name = str_replace('_', ' ', $name);
+        // "Trading-Volatility-Colin-Bennet": dashes standing in for spaces, unlike "Spider-Man"
+        if (!str_contains($name, ' ') && substr_count($name, '-') > 1) {
+            $name = str_replace('-', ' ', $name);
+        }
         $name = preg_replace('/(?<=\S)- | -(?=\S)/', ' - ', $name);
         $name = preg_replace('/(?: unknown)+$/', '', trim($name));
 

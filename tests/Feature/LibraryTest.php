@@ -405,6 +405,8 @@ class LibraryTest extends TestCase
             'Star Wars - Jar Jar 001 (2026) (Digital) (Kileko-Empire).pdf' => 'Star Wars - Jar Jar 001 (2026)',
             'Fall of the House of Slaughter 001 (of 004) (2026) (Boom! Studios) (f).pdf' => 'Fall of the House of Slaughter 001 (of 004) (2026)',
             'Lands Unknown - The Skinless Man 01 (of 02) (2026) (digital).pdf' => 'Lands Unknown - The Skinless Man 01 (of 02) (2026)',
+            'Trading-Volatility-Colin-Bennet.pdf' => 'Trading Volatility Colin Bennet',
+            'Spider-Man.pdf' => 'Spider-Man',
             'A Queen_s Necklace.pdf' => "A Queen's Necklace",
             '2_states_the_story_of_my_marriage.pdf' => '2 States the Story of My Marriage',
             'Swamp Thing 1989 002 (2026) (Digital) (Pyrate-DCP).pdf' => 'Swamp Thing 1989 002 (2026)',
