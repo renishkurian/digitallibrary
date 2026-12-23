@@ -2,9 +2,9 @@
 
 namespace App\Console\Commands;
 
-use App\Jobs\SuggestComicTitleJob;
 use App\Models\Comic;
 use App\Models\Setting;
+use App\Services\AIService;
 use App\Services\TitleFormatter;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -14,12 +14,12 @@ class FixComicTitles extends Command
 {
     protected $signature = 'comics:fix-titles
                             {--apply : Save the new titles (without this, only show them)}
-                            {--ai : Also queue the names the rules cannot read for the AI}
+                            {--ai : Also ask the AI about the names the rules cannot read}
                             {--undo= : Put back the titles from a backup file made by --apply}';
 
     protected $description = 'Rewrite titles made from file names as "Vanitha 21 November 2026". Files are not renamed.';
 
-    public function handle(): int
+    public function handle(AIService $ai): int
     {
         if ($this->option('undo')) {
             return $this->undo($this->option('undo'));
@@ -41,6 +41,19 @@ class FixComicTitles extends Command
             }
             if ($title !== $comic->title) {
                 $changes[$comic->id] = ['old' => $comic->title, 'new' => $title];
+            }
+        }
+
+        if ($this->option('ai') && Setting::get('ai_enabled') !== '1') {
+            $this->warn('AI is switched off in Settings, so it was not asked.');
+        } elseif ($this->option('ai')) {
+            foreach ($unsure as $id => $filename) {
+                $title = $ai->suggestTitle($filename);
+                $this->line("AI: $filename  ->  " . ($title ?? '(no usable answer)'));
+                if ($title !== null) {
+                    $old = $changes[$id]['old'] ?? TitleFormatter::format($filename)['title'];
+                    $changes[$id] = ['old' => $old, 'new' => $title];
+                }
             }
         }
 
@@ -68,15 +81,6 @@ class FixComicTitles extends Command
                 }
             });
             $this->info("Saved. Old titles are in $backup");
-        }
-
-        if ($this->option('ai')) {
-            if (Setting::get('ai_enabled') !== '1') {
-                $this->warn('AI is switched off in Settings, so nothing was sent to it.');
-                return self::SUCCESS;
-            }
-            $queued = Comic::findMany(array_keys($unsure))->filter(fn($comic) => SuggestComicTitleJob::dispatchIfUnsure($comic))->count();
-            $this->info("$queued names queued for the AI.");
         }
 
         return self::SUCCESS;

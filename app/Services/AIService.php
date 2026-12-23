@@ -56,7 +56,13 @@ Extracted Text:
     public function suggestTitle(string $filename, ?int $userId = null): ?string
     {
         $prompt = fn() => "Write a clean library title for a magazine, comic or book from its PDF file name.
-Rules: fix capitals and obvious spelling mistakes. Remove download-site names, scanner tags and stray codes. Keep the language and script of the name. Write a date as \"Balarama 21 November 2026\". Never add a number, date, author or fact that is not in the file name.
+Rules:
+- Fix capitals and misspelled English words and months, such as \"cotober\" for October.
+- Remove website names, scanner app names, ISBNs, clock times and other codes that are not part of the title.
+- The word \"unknown\" is filler: remove it.
+- Many names are Malayalam written in English letters (Balarama, Balabhumi, Poompatta). Keep those spellings. Keep Malayalam script as it is and never translate it.
+- Do not reorder words or add punctuation, except for dates.
+- Write a date as \"Balarama 21 November 2026\". Never add a number, date, author or fact that is not in the file name.
 
 Return ONLY this JSON: {\"title\": \"...\"}
 

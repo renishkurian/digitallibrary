@@ -556,6 +556,11 @@ class Comic extends Model
             return self::safeDate($matches[2], $matches[1], 1);
         }
 
+        // "beano 2023 october"
+        if (preg_match('/\b(\d{4})\s+(' . $months . ')/i', $clean, $matches)) {
+            return self::safeDate($matches[1], $matches[2], 1);
+        }
+
         return null;
     }
 

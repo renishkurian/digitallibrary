@@ -407,6 +407,20 @@ class LibraryTest extends TestCase
             'Lands Unknown - The Skinless Man 01 (of 02) (2026) (digital).pdf' => 'Lands Unknown - The Skinless Man 01 (of 02) (2026)',
             'Trading-Volatility-Colin-Bennet.pdf' => 'Trading Volatility Colin Bennet',
             'Spider-Man.pdf' => 'Spider-Man',
+            'wbalarama_birbal.pdf' => 'Balarama Birbal',
+            'wbalarama_December_01 (1).pdf' => 'Balarama December 01 (1)',
+            'amarchitrakatha_unknown_in_search_of_sita.pdf' => 'Amarchitrakatha - In Search of Sita',
+            'tales_of_maryada_rama_unknown_the_fairest_judge_of_all.pdf' => 'Tales of Maryada Rama - The Fairest Judge of All',
+            'balabhumi_cotober_11_2024.pdf' => 'Balabhumi 11 October 2024',
+            'balabhumi_april_10_2020.pdf' => 'Balabhumi 10 April 2020',
+            'balarama_auguest_09_2024.pdf' => 'Balarama 9 August 2024',
+            'vanitha_01_12_2025.pdf' => 'Vanitha 1 December 2025',
+            'kumbhakarna_unknown_unknown.pdf' => 'Kumbhakarna',
+            'beano_2023_october.pdf' => 'Beano October 2023',
+            'storytime_04_2024.pdf' => 'Storytime April 2024',
+            'storytime_2023_03.pdf' => 'Storytime March 2023',
+            'poompatta_krishna_240915_175252.pdf' => 'Poompatta Krishna',
+            '51 001 (2026) (Digital) (Pyrate-DCP).pdf' => '51 001 (2026)',
             'A Queen_s Necklace.pdf' => "A Queen's Necklace",
             '2_states_the_story_of_my_marriage.pdf' => '2 States the Story of My Marriage',
             'Swamp Thing 1989 002 (2026) (Digital) (Pyrate-DCP).pdf' => 'Swamp Thing 1989 002 (2026)',
@@ -415,7 +429,8 @@ class LibraryTest extends TestCase
         foreach ($sure as $file => $title) {
             $this->assertSame(['title' => $title, 'sure' => true], TitleFormatter::format($file), $file);
         }
-        foreach (['content.pdf', '20260101123456.pdf', 'balabhumi_november_17_1017.pdf', 'wbalarama_birbal.pdf', 'Kuttikalude_Dhipika_2018_November_62_11.pdf'] as $file) {
+        $this->assertSame('Kuttikalude Dhipika November 2018 (62 11)', TitleFormatter::format('Kuttikalude_Dhipika_2018_November_62_11.pdf')['title']);
+        foreach (['content.pdf', '20260101123456.pdf', 'balabhumi_november_17_1017.pdf', 'balabhumi_29_2024.pdf', 'The_Handbook_2024_2.pdf', 'Kuttikalude_Dhipika_2018_November_62_11.pdf'] as $file) {
             $this->assertFalse(TitleFormatter::format($file)['sure'], $file);
         }
     }
@@ -425,6 +440,8 @@ class LibraryTest extends TestCase
         $auto = $this->comic(['title' => 'vanitha 21 11 2026', 'filename' => 'vanitha_21_11_2026.pdf']);
         $typed = $this->comic(['title' => 'My favourite', 'filename' => 'balarama_21_11_2026.pdf']);
 
+        // Written by the first version of the rules, so newer rules may replace it.
+        $this->assertTrue(TitleFormatter::isAutomatic('Wbalarama Birbal', 'wbalarama_birbal.pdf'));
         $this->artisan('comics:fix-titles')->assertSuccessful();
         $this->assertSame('vanitha 21 11 2026', $auto->refresh()->title);
 
@@ -451,20 +468,20 @@ class LibraryTest extends TestCase
             'api.openai.com/*' => Http::response(['error' => 'quota'], 429),
             '127.0.0.1:20128/*' => Http::sequence([
                 $reply(['summary' => 'From OmniRoute', 'rating' => 4, 'tags' => ['Fun']]),
-                $reply(['title' => 'Balarama Birbal']),
-                $reply(['title' => 'Balarama Birbal 1999']),
+                $reply(['title' => 'Balabhumi 2024']),
+                $reply(['title' => 'Balabhumi 29 1999']),
             ]),
         ]);
 
         $this->assertSame('From OmniRoute', app(AIService::class)->generateMetadata('text')['summary']);
         Http::assertSent(fn($r) => $r->url() === 'http://127.0.0.1:20128/v1/chat/completions' && $r->hasHeader('Authorization', 'Bearer omni') && $r['model'] === 'auto');
 
-        $comic = $this->comic(['title' => 'wbalarama birbal', 'filename' => 'wbalarama_birbal.pdf']);
+        $comic = $this->comic(['title' => 'balabhumi 29 2024', 'filename' => 'balabhumi_29_2024.pdf']);
         SuggestComicTitleJob::dispatchIfUnsure($comic);
-        $this->assertSame('Balarama Birbal', $comic->refresh()->title);
+        $this->assertSame('Balabhumi 2024', $comic->refresh()->title);
 
         // A number that is not in the file name is made up.
-        $this->assertNull(app(AIService::class)->suggestTitle('wbalarama_birbal.pdf'));
+        $this->assertNull(app(AIService::class)->suggestTitle('balabhumi_29_2024.pdf'));
 
         $typed = $this->comic(['title' => 'Typed by hand', 'filename' => 'content.pdf']);
         SuggestComicTitleJob::dispatchIfUnsure($typed);

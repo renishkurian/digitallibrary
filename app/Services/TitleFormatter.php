@@ -48,11 +48,12 @@ class TitleFormatter
 
         return [
             'title' => self::limit($title ?: $name),
-            'sure' => self::hasWord($title)
+            // "51 001 (2026)" and "M.A.S.K. 001 (2026)" are complete although they hold no word.
+            'sure' => (self::hasWord($title) || preg_match('/\((?:19|20)\d\d\)$/', $title))
                 && !$leftoverDate
                 // Lower case "unknown" is a download site's filler, "Lands Unknown" is a title.
                 && !preg_match('/\bunknown\b/', $name)
-                && !preg_match('/\d{6,}|www\.|\.(?:com|net|org|in)\b|^wbalarama\b|^(?:content|document|scan|untitled|file|download)\b[\s\d()]*$/i', $title),
+                && !preg_match('/\d{6,}|www\.|\.(?:com|net|org|in)\b|^(?:content|document|scan|untitled|file|download)\b[\s\d()]*$/i', $title),
         ];
     }
 
@@ -61,15 +62,32 @@ class TitleFormatter
     {
         $stem = pathinfo($filename, PATHINFO_FILENAME);
 
+        // How sync, upload and earlier versions of these rules wrote titles.
+        $spaced = trim(preg_replace('/[-_\s]+/', ' ', $stem));
+        $dashed = trim(preg_replace('/[_\s]+/', ' ', $stem));
+
         return $title === ''
-            || $title === $stem
-            || $title === trim(preg_replace('/[-_\s]+/', ' ', $stem))
+            || in_array($title, [$stem, $spaced, self::capitalise($spaced), self::capitalise($dashed)], true)
             || $title === self::format($filename)['title'];
     }
 
     private static function clean(string $filename): string
     {
         $name = preg_replace('/(?:\.pdf)+$/i', '', trim($filename));
+        // Phone scanner stamps: "രാമായണംpdf_240925_130522"
+        $name = preg_replace('/(?:pdf)?_\d{6}_\d{6}$/i', '', $name);
+        // Balarama files from one download site start with a stray "w".
+        $name = preg_replace('/^wbalarama(?=_|$)/', 'balarama', $name);
+        // The same kind of site writes "series_unknown_story" when it has no issue date.
+        $name = preg_replace('/(?:_unknown)+(?=$|__?\d+$)/', '', $name);
+        $name = preg_replace('/(?<=[^_])(?:_unknown)+_(?=[^_\d])/', ' - ', $name);
+        $name = preg_replace('/(?<![a-z])cotober(?![a-z])/i', 'October', $name);
+        // "storytime_04_2024" and "storytime_2023_03" name a month, "Handbook_2024_2" does not.
+        if (preg_match('/^([^A-Z ]+)_(?:(0[1-9]|1[0-2])_(20\d\d)|(20\d\d)_(0[1-9]|1[0-2]))$/', $name, $m)
+            && !preg_match('/\d$|(?<![a-z])' . self::MONTHS . '(?![a-z])/i', $m[1])) {
+            $month = (int) ($m[2] ?: $m[5]);
+            $name = $m[1] . '_' . date('F', mktime(0, 0, 0, $month, 1)) . '_' . ($m[3] ?: $m[4]);
+        }
         // "A Queen_s Necklace" lost its apostrophe to the file system.
         $name = preg_replace('/(?<=\p{L})_s(?=[\s_]|$)/u', "'s", $name) ?? $name;
         $name = str_replace('_', ' ', $name);
@@ -97,6 +115,7 @@ class TitleFormatter
             "\d{4}{$s}(?:$m|\d{1,2}){$s}$d" => 'day',
             "$d{$s}$d{$s}\d{4}" => 'day',
             "$m{$s}\d{4}" => 'month',
+            "\d{4}{$s}$m" => 'month',
         ];
 
         foreach ($patterns as $pattern => $kind) {
@@ -109,9 +128,14 @@ class TitleFormatter
                 continue;
             }
 
+            // "2018 November 62" is only good for a month: do not claim the 1st.
+            preg_match_all('/\d+/', $text, $numbers);
+            if ($kind !== 'month' && !in_array($date->day, array_map('intval', $numbers[0]), true)) {
+                continue;
+            }
+
             $label = $date->format($kind === 'month' ? 'F Y' : 'j F Y');
             if ($kind === 'range') {
-                preg_match_all('/\d+/', $text, $numbers);
                 $label = $date->day . '–' . (int) $numbers[0][1] . ' ' . $date->format('F Y');
             }
 
@@ -138,12 +162,13 @@ class TitleFormatter
     private static function capitalise(string $text): string
     {
         if (preg_match('/\p{Lu}/u', $text)) {
-            return $text;
+            // "balarama April 01"
+            return preg_replace_callback('/^[a-z]+(?= )/', fn($m) => ucfirst($m[0]), $text);
         }
 
         $words = explode(' ', $text);
         foreach ($words as $i => $word) {
-            if ($i === 0 || !in_array($word, self::SMALL_WORDS, true)) {
+            if ($i === 0 || $words[$i - 1] === '-' || !in_array($word, self::SMALL_WORDS, true)) {
                 $words[$i] = mb_strtoupper(mb_substr($word, 0, 1)) . mb_substr($word, 1);
             }
         }
