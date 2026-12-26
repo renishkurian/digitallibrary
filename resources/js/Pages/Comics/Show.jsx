@@ -19,7 +19,7 @@ export default function Show(props) {
     return <Comic key={props.comic.id} {...props} />;
 }
 
-function Comic({ comic, bookmarks: savedMarks, previous, next, similar }) {
+function Comic({ comic, bookmarks: savedMarks, canListen, previous, next, similar }) {
     const user = usePage().props.auth.user;
     const [reading, setReading] = useState(() => window.location.hash === '#read');
     const [progress, setProgress] = useState(() => (fresh.has(comic.id) ? fresh.get(comic.id) : comic.progress));
@@ -111,7 +111,7 @@ function Comic({ comic, bookmarks: savedMarks, previous, next, similar }) {
 
             {reading && (
                 <Suspense fallback={<div data-reader className="fixed inset-0 z-40 flex items-center justify-center bg-[#0b0f1c] text-white">Opening…</div>}>
-                    <Reader comic={comic} bookmarks={bookmarks} setBookmarks={setBookmarks} startPage={progress && !progress.finished ? progress.page : 1} next={next} signedIn={!!user} onPage={onPage} onClose={close} />
+                    <Reader comic={comic} bookmarks={bookmarks} setBookmarks={setBookmarks} startPage={progress && !progress.finished ? progress.page : 1} next={next} signedIn={!!user} canListen={canListen} onPage={onPage} onClose={close} />
                 </Suspense>
             )}
         </>

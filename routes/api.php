@@ -7,6 +7,7 @@ use App\Http\Controllers\CategoryController;
 use App\Http\Controllers\ComicController;
 use App\Http\Controllers\ComicPlaylistController;
 use App\Http\Controllers\HomeController;
+use App\Http\Controllers\PageAudioController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\ShelfController;
 use App\Http\Controllers\UserController;
@@ -32,6 +33,8 @@ Route::name('api.')->group(function () {
             Route::get('/', [ComicController::class, 'show'])->name('show');
             Route::get('/quick', [ComicController::class, 'quick'])->name('quick');
             Route::get('/file', [ComicController::class, 'serve'])->name('file');
+            Route::post('/audio/{page}', [PageAudioController::class, 'prepare'])->whereNumber('page')->name('audio');
+            Route::get('/audio/{page}', [PageAudioController::class, 'file'])->whereNumber('page')->name('audio.file');
             Route::post('/read', [ComicController::class, 'toggleRead'])->name('toggle-read');
             Route::post('/save', [ComicController::class, 'toggleSaved'])->name('save');
             Route::post('/sync-time', [ComicController::class, 'syncReadingTime'])->name('sync-time');

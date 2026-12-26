@@ -9,6 +9,7 @@ use App\Models\ComicPlaylist;
 use App\Models\ReadingLog;
 use App\Models\Shelf;
 use App\Services\ComicRecommendationService;
+use App\Services\PageAudio;
 use App\Services\ShelfCatalog;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Builder;
@@ -238,6 +239,7 @@ class ComicController extends Controller
             ],
             'bookmarks' => $user ? ComicBookmark::where('user_id', $user->id)->where('comic_id', $comic->id)
                 ->orderBy('page_number')->get(['id', 'page_number', 'note']) : [],
+            'canListen' => $user && PageAudio::available(),
             'previous' => $previous,
             'next' => $next,
             'similar' => app(ComicRecommendationService::class)->similar($comic, 10)->map->toCard()->values(),

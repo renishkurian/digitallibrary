@@ -2,10 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Link } from '@inertiajs/react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import { ArrowRight, Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, Columns2, List, Maximize, Minimize, RectangleVertical, ScrollText, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowRight, Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, Columns2, Headphones, List, LoaderCircle, Maximize, Minimize, Pause, Play, RectangleVertical, RotateCcw, ScrollText, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { Sheet } from '@/Components/ui';
 import Cover from '@/Components/Cover';
 import { drawPage, openPdf } from '@/lib/pdf';
+import usePageAudio, { SPEEDS } from '@/lib/usePageAudio';
 import useReadingSync from '@/lib/useReadingSync';
 import { cx } from '@/lib/util';
 
@@ -251,7 +252,23 @@ function ScrollView({ doc, page, total, zoom, box, getSize, onPage, onTap, jump 
     );
 }
 
-export default function Reader({ comic, bookmarks, setBookmarks, startPage, next, signedIn, onPage, onClose }) {
+function VoiceBar({ voice, icon }) {
+    const { status, page, speed } = voice;
+    const text = { preparing: `Getting page ${page} ready…`, playing: `Reading page ${page}`, paused: `Paused on page ${page}`, failed: `Page ${page} could not be read aloud` }[status];
+    const faster = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
+
+    return (
+        <div className="flex items-center gap-2 border-b border-white/15 pb-1.5">
+            {status === 'preparing'
+                ? <span className={icon} aria-hidden="true"><LoaderCircle size={22} className="motion-safe:animate-spin" /></span>
+                : <button type="button" className={icon} onClick={voice.toggle} aria-label={{ playing: 'Pause', failed: 'Try again' }[status] || 'Play'}>{status === 'playing' ? <Pause size={24} /> : status === 'failed' ? <RotateCcw size={20} /> : <Play size={24} />}</button>}
+            <p role="status" className="min-w-0 flex-1 truncate font-medium">{text}</p>
+            <button type="button" className="h-11 min-w-14 rounded-lg px-3 font-semibold tabular-nums hover:bg-white/15" onClick={() => voice.setSpeed(faster)} aria-label={`Speed ${speed}, change to ${faster}`}>{speed}×</button>
+        </div>
+    );
+}
+
+export default function Reader({ comic, bookmarks, setBookmarks, startPage, next, signedIn, canListen, onPage, onClose }) {
     const root = useRef(null);
     const stage = useRef(null);
     const [doc, setDoc] = useState(null);
@@ -323,21 +340,27 @@ export default function Reader({ comic, bookmarks, setBookmarks, startPage, next
         };
     }, []);
 
+    const show = useCallback((n) => {
+        setAtEnd(false);
+        setZoom(1);
+        setPage(n);
+        setJump({ page: n });
+    }, []);
+    const voice = usePageAudio({ comic, total, onPage: show, onEnd: () => setAtEnd(true) });
+
     useEffect(() => {
-        if (!doc || !chrome || atEnd) return;
+        if (!doc || !chrome || atEnd || voice.status === 'preparing' || voice.status === 'failed') return;
         const t = setTimeout(() => {
             if (!root.current?.querySelector('[data-chrome] :focus-visible, dialog[open]')) setChrome(false);
         }, 4500);
         return () => clearTimeout(t);
-    }, [doc, chrome, page, mode, zoom, atEnd]);
+    }, [doc, chrome, page, mode, zoom, atEnd, voice.status]);
 
     const go = useCallback((n) => {
         const to = clamp(n, 1, total || 1);
-        setAtEnd(false);
-        setZoom(1);
-        setPage(to);
-        setJump({ page: to });
-    }, [total]);
+        show(to);
+        voice.seek(to);
+    }, [total, show, voice.seek]);
 
     const turn = useCallback((dir) => {
         if (!total) return;
@@ -346,11 +369,12 @@ export default function Reader({ comic, bookmarks, setBookmarks, startPage, next
         if (atEnd && dir < 0) return setAtEnd(false);
         if (to > total) {
             setPage(total); // a two-page view can end on the page before last
+            voice.stop();
             return setAtEnd(true);
         }
         setChrome(false);
         go(Math.max(1, to));
-    }, [view, page, total, atEnd, go]);
+    }, [view, page, total, atEnd, go, voice.stop]);
 
     const pickMode = (m) => {
         setMode(m); setZoom(1); setAtEnd(false); setJump({ page });
@@ -437,6 +461,7 @@ export default function Reader({ comic, bookmarks, setBookmarks, startPage, next
                 <div className="flex h-14 items-center gap-1 px-1.5 sm:px-3">
                     <button type="button" className={icon} onClick={onClose} aria-label="Close reader"><X size={22} /></button>
                     <p className="min-w-0 flex-1 truncate px-1 font-semibold">{comic.title}</p>
+                    {canListen && doc && !atEnd && <button type="button" className={icon} onClick={() => (voice.on ? voice.stop() : voice.listen(page))} aria-pressed={voice.on} aria-label={voice.on ? 'Stop listening' : 'Listen from this page'} title={voice.on ? 'Stop listening' : 'Listen'}><Headphones size={22} className={voice.on ? 'text-brand' : undefined} /></button>}
                     {signedIn && doc && <>
                         <button type="button" className={icon} onClick={toggleMark} aria-pressed={!!mark} aria-label={mark ? 'Remove bookmark from this page' : 'Bookmark this page'}>{mark ? <BookmarkCheck size={22} className="text-brand" /> : <Bookmark size={22} />}</button>
                         <button type="button" className={icon} onClick={() => setMarksOpen(true)} aria-label="All bookmarks"><List size={22} /></button>
@@ -448,6 +473,7 @@ export default function Reader({ comic, bookmarks, setBookmarks, startPage, next
             {doc && (
                 <div data-chrome inert={hideBar} className={cx(bar, 'bottom-0 pb-[env(safe-area-inset-bottom)]', hideBar && 'translate-y-full')}>
                     <div className="mx-auto max-w-4xl px-2 py-1.5 sm:px-4">
+                        {voice.on && <VoiceBar voice={voice} icon={icon} />}
                         <div className="flex items-center gap-1">
                             <button type="button" className={icon} onClick={() => turn(-1)} disabled={page <= 1 && !atEnd} aria-label="Previous page"><ChevronLeft size={24} /></button>
                             <input type="range" min={1} max={total} value={page} onChange={(e) => go(Number(e.target.value))} aria-label="Page" aria-valuetext={`Page ${page} of ${total}`} className="h-11 min-w-0 flex-1 cursor-pointer" style={{ accentColor: 'rgb(var(--brand))' }} />

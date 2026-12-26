@@ -2,9 +2,11 @@
 
 namespace App\Models;
 
+use App\Services\PageAudio;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Facades\File;
 use Jenssegers\ImageHash\ImageHash;
 use Jenssegers\ImageHash\Implementations\DifferenceHash;
 
@@ -282,6 +284,8 @@ class Comic extends Model
         if (is_file($pdf) && !@unlink($pdf)) {
             return false;
         }
+
+        File::deleteDirectory(PageAudio::directory($this));
 
         // A duplicate record can share its thumbnail with the original.
         $shared = $this->thumbnail && static::withTrashed()
